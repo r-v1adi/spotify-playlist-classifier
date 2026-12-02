@@ -55,8 +55,10 @@ configuración quedan guardados.
 
 ### Qué hace el archivo de inicio
 
-- **La primera vez** instala [uv](https://docs.astral.sh/uv/) (que gestiona Python por ti) y
-  descarga lo necesario. Tarda unos minutos y ocupa unos 2 GB.
+- **La primera vez** instala [uv](https://docs.astral.sh/uv/) y descarga lo necesario.
+  **No hace falta tener Python:** si no tienes Python 3.13, uv descarga uno propio solo para
+  esta app (no toca el del sistema ni pide permisos de administrador). Tarda unos minutos y
+  ocupa unos 2 GB.
 - **Las siguientes veces** no descarga nada: arranca en unos segundos.
 - **Busca mejoras** (si lo descargaste con Git) y las aplica solo si es seguro. Tu
   configuración (`.env`) y tus datos (`data/`) **nunca se tocan**. Si una mejora necesita
