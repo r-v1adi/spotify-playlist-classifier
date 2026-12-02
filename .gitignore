@@ -51,4 +51,6 @@ htmlcov/
 .DS_Store
 
 # ── Claude Code (configuración local) ────────────────────────
-.claude/settings.local.json
+.claude/
+CLAUDE.md
+CLAUDE.local.md

@@ -218,8 +218,6 @@ Variables opcionales de `.env`:
 - `AI_MODEL`: cambia el modelo. Por defecto son `gemini-2.5-flash` y `gpt-5-mini`.
 - `SPOTIFY_SORTER_HOME`: cambia dónde se guardan `.env` y `data/`.
 
-Más detalles en [`CLAUDE.md`](CLAUDE.md).
-
 ## Licencia
 
 [MIT](LICENSE)
