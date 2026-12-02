@@ -19,6 +19,7 @@ from spotify_sorter.ui import state
 from spotify_sorter.ui.components.collections import (
     CONFIDENCE_LABELS,
     READABLE_NOTE,
+    SPOTIFY_ERRORS,
     artists,
     duration,
     readable_playlists,
@@ -88,7 +89,7 @@ def _compare(sp: spotipy.Spotify, left, right, include_possible: bool) -> Compar
                 bar.progress((n + part) / 2, text=f"Leyendo «{name}»… {done}/{total}")
 
             collections.append(fetch_collection(sp, source_id, on_progress=on_progress))
-    except spotipy.SpotifyException as exc:
+    except SPOTIFY_ERRORS as exc:
         bar.empty()
         show_spotify_error(exc)
         return None
@@ -242,6 +243,7 @@ def _copy_section(sp: spotipy.Spotify, report: ComparisonReport) -> None:
         type="primary",
         disabled=not (confirmed and uris),
         width="stretch",
+        key="copy_to_b",
     ):
         _copy(sp, report, uris, dry_run=False)
 

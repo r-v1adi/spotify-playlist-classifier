@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
+import requests
 import spotipy
 from pydantic import BaseModel
 
@@ -26,6 +28,9 @@ SyncProgress = Callable[[str, int, int], None]
 SAVED_TRACKS_PAGE = 50
 PLAYLIST_ITEMS_PAGE = 100
 PLAYLISTS_PAGE = 50
+GENRE_ATTEMPTS = 3
+MAX_RETRY_AFTER = 30
+"""Longest rate-limit wait (seconds) accepted while fetching genres before giving up."""
 
 
 # ── Pagination ───────────────────────────────────────────────
@@ -172,42 +177,86 @@ def fetch_user_playlists(sp: spotipy.Spotify, user_id: str) -> list[PlaylistInfo
     return playlists
 
 
+class GenresResult(dict[str, list[str]]):
+    """Artist id -> genres, plus how many artists could not be fetched this time."""
+
+    pending: int = 0
+
+
 def enrich_genres(
     sp: spotipy.Spotify,
     tracks: list[Track],
     known: dict[str, list[str]] | None = None,
     on_progress: ProgressCallback | None = None,
-) -> dict[str, list[str]]:
+    sleep: Callable[[float], None] | None = None,
+) -> GenresResult:
     """Fill ``Track.genres`` from the genres of each track's artists.
 
     Since February 2026 Spotify no longer offers the batch ``GET /artists?ids=`` to
     Development Mode apps, so each artist is one ``GET /artists/{id}`` request.
     ``known`` (artist id -> genres from a previous sync) avoids repeating requests.
-    If Spotify refuses (e.g. rate limit), fetching stops and the remaining artists
-    keep empty genres; nothing is raised.
 
-    Returns the updated artist id -> genres mapping, to be stored for the next sync.
+    Never raises for Spotify or network problems: a network error is retried
+    ``GENRE_ATTEMPTS`` times, a rate limit is waited out if Spotify asks for at most
+    ``MAX_RETRY_AFTER`` seconds, and otherwise fetching stops. The artists fetched so
+    far are kept (store the result so the next sync continues from there);
+    ``result.pending`` says how many are still missing.
     """
+    sleep = sleep or time.sleep
     genres_by_artist = dict(known or {})
     artist_ids = dict.fromkeys(aid for t in tracks for aid in t.artist_ids)
     missing = [aid for aid in artist_ids if aid not in genres_by_artist]
     for done, artist_id in enumerate(missing, start=1):
         try:
-            artist = sp.artist(artist_id) or {}
-        except spotipy.SpotifyException as exc:
-            if exc.http_status == 404:
-                genres_by_artist[artist_id] = []
-                continue
-            logger.warning("Stopped fetching artist genres (HTTP %s)", exc.http_status)
+            artist = _fetch_artist(sp, artist_id, sleep)
+        except _StopFetching as stop:
+            logger.warning("Stopped fetching artist genres: %s", stop)
             break
-        genres_by_artist[artist_id] = artist.get("genres") or []
+        genres_by_artist[artist_id] = (artist or {}).get("genres") or []
         _report(on_progress, done, len(missing))
 
     for track in tracks:
         track.genres = list(
             dict.fromkeys(g for aid in track.artist_ids for g in genres_by_artist.get(aid, []))
         )
-    return {aid: genres_by_artist[aid] for aid in artist_ids if aid in genres_by_artist}
+    result = GenresResult(
+        {aid: genres_by_artist[aid] for aid in artist_ids if aid in genres_by_artist}
+    )
+    result.pending = len(artist_ids) - len(result)
+    return result
+
+
+class _StopFetching(Exception):
+    pass
+
+
+def _fetch_artist(
+    sp: spotipy.Spotify, artist_id: str, sleep: Callable[[float], None]
+) -> dict[str, Any] | None:
+    """One artist; None if Spotify does not know it. Raises _StopFetching to give up."""
+    for attempt in range(1, GENRE_ATTEMPTS + 1):
+        try:
+            return sp.artist(artist_id)
+        except spotipy.SpotifyException as exc:
+            if exc.http_status == 404:
+                return None
+            wait = _retry_after(exc)
+            if exc.http_status == 429 and wait is not None and wait <= MAX_RETRY_AFTER:
+                sleep(wait + 1)
+                continue
+            raise _StopFetching(f"HTTP {exc.http_status}") from exc
+        except requests.RequestException as exc:
+            if attempt == GENRE_ATTEMPTS:
+                raise _StopFetching(type(exc).__name__) from exc
+            sleep(2.0 * attempt)
+    raise _StopFetching("too many retries")
+
+
+def _retry_after(exc: spotipy.SpotifyException) -> float | None:
+    try:
+        return float((exc.headers or {}).get("Retry-After", ""))
+    except (TypeError, ValueError):
+        return None
 
 
 # ── Normalization and de-duplication ────────────────────────
@@ -281,7 +330,15 @@ def sync_library(
     ]
     tracks = merge_tracks(liked, *extra)
     artist_genres = previous.artist_genres if previous else {}
+    pending = 0
     if fetch_genres:
         artist_genres = enrich_genres(sp, tracks, artist_genres, on_progress=phase("genres"))
+        pending = artist_genres.pending
     playlists = fetch_user_playlists(sp, user_id)
-    return Library(user_id=user_id, tracks=tracks, playlists=playlists, artist_genres=artist_genres)
+    return Library(
+        user_id=user_id,
+        tracks=tracks,
+        playlists=playlists,
+        artist_genres=artist_genres,
+        genres_pending=pending,
+    )

@@ -12,6 +12,7 @@ from spotify_sorter.classifiers.base import ClassificationResult, TargetPlaylist
 from spotify_sorter.spotify.models import Track
 from spotify_sorter.spotify.uploader import PlaylistPlan, UploadReport, upload_playlists
 from spotify_sorter.ui import state
+from spotify_sorter.ui.components.collections import SPOTIFY_ERRORS, show_spotify_error
 
 INCLUDE, TITLE, ARTIST, YEAR, PLAYLISTS = "Incluir", "Canción", "Artista", "Año", "Playlists"
 REVIEW_BASE = "review_base"
@@ -214,9 +215,9 @@ def _run_upload(sp, user_id: str, plans: list[PlaylistPlan], dry_run: bool) -> N
 
     try:
         report = upload_playlists(sp, user_id, plans, dry_run=dry_run, on_progress=on_progress)
-    except spotipy.SpotifyException as exc:
+    except SPOTIFY_ERRORS as exc:
         bar.empty()
-        st.error(f"Spotify devolvió un error ({exc.http_status}). Inténtalo de nuevo.")
+        show_spotify_error(exc)
         return
     bar.empty()
     st.session_state[LAST_REPORT] = report

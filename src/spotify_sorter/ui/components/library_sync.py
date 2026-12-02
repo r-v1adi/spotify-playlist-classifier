@@ -9,6 +9,7 @@ import streamlit as st
 from spotify_sorter.config import LIBRARY_PATH
 from spotify_sorter.spotify.library import sync_library
 from spotify_sorter.ui import state
+from spotify_sorter.ui.components.collections import SPOTIFY_ERRORS, show_spotify_error
 
 PHASE_LABELS = {
     "liked": "Descargando tus canciones de «Me gusta»",
@@ -65,7 +66,8 @@ def render() -> None:
     )
 
     label = "Volver a sincronizar" if library else "Descargar mi biblioteca"
-    if st.button(label, type="primary"):
+    # Fixed key: the label changes after the first sync and must not lose the click.
+    if st.button(label, type="primary", key="sync_library"):
         _run_sync(sp, user.id, extra_ids, fetch_genres, library)
 
     library = state.get_library()
@@ -91,18 +93,21 @@ def _run_sync(sp: spotipy.Spotify, user_id: str, extra_ids, fetch_genres: bool, 
             previous=previous,
             on_progress=on_progress,
         )
-    except spotipy.SpotifyException as exc:
+    except SPOTIFY_ERRORS as exc:
         bar.empty()
-        if exc.http_status == 429:
-            st.error("Spotify está limitando las peticiones. Espera unos minutos y reinténtalo.")
-        else:
-            st.error(f"Spotify devolvió un error ({exc.http_status}). Inténtalo de nuevo.")
+        show_spotify_error(exc)
         return
     library.save(LIBRARY_PATH)
     state.set_library(library)
     bar.empty()
     missing = sum(1 for t in library.tracks if not t.genres)
     st.success(f"¡Listo! {len(library.tracks)} canciones guardadas.")
+    if library.genres_pending:
+        st.warning(
+            f"Spotify no respondió a tiempo y faltan los géneros de {library.genres_pending} "
+            "artistas. Ya puedes seguir; si quieres completarlos, pulsa «Sincronizar» más "
+            "tarde: continuará donde se quedó, sin repetir lo ya descargado."
+        )
     if fetch_genres and missing == len(library.tracks) and library.tracks:
         st.info(
             "Spotify no ha devuelto géneros. Para clasificar, usa el modo «Local inteligente» "

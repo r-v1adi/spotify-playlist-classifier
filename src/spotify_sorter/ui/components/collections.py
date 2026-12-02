@@ -1,13 +1,17 @@
-"""Helpers shared by the read-only tools (repeated songs, playlist comparison)."""
+"""Helpers shared by the UI pages: Spotify error messages, readable playlists, labels."""
 
 from __future__ import annotations
 
+import requests
 import spotipy
 import streamlit as st
 
 from spotify_sorter.spotify.duplicates import Confidence
 from spotify_sorter.spotify.library import fetch_user_playlists
 from spotify_sorter.spotify.models import LIKED_SOURCE, PlaylistInfo, Track
+
+SPOTIFY_ERRORS = (spotipy.SpotifyException, requests.RequestException)
+"""Errors a Spotify call can raise: API answers and network problems (timeouts…)."""
 
 PLAYLISTS = "readable_playlists"
 LIKED_NAME = "Canciones que te gustan"
@@ -28,7 +32,7 @@ def readable_playlists(sp: spotipy.Spotify, user_id: str) -> list[PlaylistInfo]:
         with st.spinner("Cargando tus playlists…"):
             try:
                 found = fetch_user_playlists(sp, user_id)
-            except spotipy.SpotifyException as exc:
+            except SPOTIFY_ERRORS as exc:
                 show_spotify_error(exc)
                 return []
         st.session_state[PLAYLISTS] = [p for p in found if p.is_readable and p.track_count]
@@ -42,8 +46,14 @@ def source_options(playlists: list[PlaylistInfo]) -> dict[str, str]:
     }
 
 
-def show_spotify_error(exc: spotipy.SpotifyException) -> None:
-    if exc.http_status == 429:
+def show_spotify_error(exc: Exception) -> None:
+    """Friendly message for any error in ``SPOTIFY_ERRORS``."""
+    if isinstance(exc, requests.RequestException):
+        st.error(
+            "Spotify está tardando demasiado en responder o no hay conexión a internet. "
+            "Espera un momento y vuelve a intentarlo."
+        )
+    elif getattr(exc, "http_status", None) == 429:
         st.error("Spotify está limitando las peticiones. Espera unos minutos y reinténtalo.")
     else:
         st.error(f"Spotify devolvió un error ({exc.http_status}). Inténtalo de nuevo.")

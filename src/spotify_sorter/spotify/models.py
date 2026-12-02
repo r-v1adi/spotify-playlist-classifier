@@ -102,6 +102,8 @@ class Library(BaseModel):
     playlists: list[PlaylistInfo] = Field(default_factory=list)
     artist_genres: dict[str, list[str]] = Field(default_factory=dict)
     """Artist id -> genres, reused by the next sync to save requests."""
+    genres_pending: int = 0
+    """Artists whose genres could not be fetched yet (the next sync retries them)."""
 
     def save(self, path: Path) -> None:
         """Write the library as JSON, creating the parent folder if needed."""

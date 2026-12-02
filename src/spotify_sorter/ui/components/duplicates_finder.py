@@ -16,6 +16,7 @@ from spotify_sorter.ui.components.collections import (
     CONFIDENCE_LABELS,
     LIKED_NAME,
     READABLE_NOTE,
+    SPOTIFY_ERRORS,
     artists,
     duration,
     readable_playlists,
@@ -104,7 +105,7 @@ def _analyze(
                     entry_uris=[e.uri for e in entries],
                 )
             )
-    except spotipy.SpotifyException as exc:
+    except SPOTIFY_ERRORS as exc:
         bar.empty()
         show_spotify_error(exc)
         return None

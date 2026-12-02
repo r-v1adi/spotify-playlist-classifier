@@ -49,6 +49,7 @@ class FakeSpotify:
         self.artists_status = artists_status
         self.writes: list[tuple[str, Any]] = []
         self.artist_calls: list[str] = []
+        self.artist_errors: list[Exception] = []  # raised in order by artist()
 
     # paging helpers
     def _page(self, kind: str, items: list[Any], offset: int, key: str | None = None) -> dict:
@@ -98,6 +99,8 @@ class FakeSpotify:
 
     def artist(self, artist_id: str) -> dict:
         self.artist_calls.append(artist_id)
+        if self.artist_errors:
+            raise self.artist_errors.pop(0)
         if self.artists_status:
             raise spotipy.SpotifyException(self.artists_status, -1, "error")
         return {"id": artist_id, "genres": self.genres.get(artist_id, [])}

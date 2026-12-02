@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import requests
 import spotipy
 from pydantic import BaseModel, SecretStr, field_validator
+from requests.adapters import HTTPAdapter
 from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import (
     SpotifyClientCredentials,
@@ -22,6 +23,7 @@ from spotipy.oauth2 import (
     SpotifyOauthError,
     start_local_http_server,
 )
+from urllib3.util.retry import Retry
 
 from spotify_sorter.config import ENV_PATH, SPOTIFY_TOKEN_CACHE, read_env, write_env
 
@@ -35,6 +37,10 @@ SCOPES: tuple[str, ...] = (
     "playlist-modify-public",
     "playlist-modify-private",
 )
+
+REQUESTS_TIMEOUT = 20
+"""Seconds to wait for each Spotify answer (spotipy's default of 5 is too short)."""
+HTTP_RETRIES = 3
 
 ENV_CLIENT_ID = "SPOTIPY_CLIENT_ID"
 ENV_CLIENT_SECRET = "SPOTIPY_CLIENT_SECRET"
@@ -221,6 +227,7 @@ def get_spotify_client(
     return spotipy.Spotify(
         auth_manager=auth_manager,
         requests_session=_make_session(ignore_system_proxy),
+        requests_timeout=REQUESTS_TIMEOUT,
     )
 
 
@@ -255,11 +262,30 @@ def logout(cache_path: Path = SPOTIFY_TOKEN_CACHE) -> None:
 
 
 def _make_session(ignore_system_proxy: bool) -> requests.Session:
-    """HTTP session for spotipy.
+    """HTTP session for spotipy, with automatic retries.
 
     System proxy variables are ignored by default (trust_env=False): a misconfigured
     proxy used to break the connection to Spotify.
+
+    A custom session means spotipy does not install its own retries, so they are set
+    here: connection errors, read timeouts and 5xx answers are retried for GET only
+    (never for writes, which could add a song twice). 429 is not retried here: callers
+    decide whether waiting for ``Retry-After`` is reasonable.
     """
     session = requests.Session()
     session.trust_env = not ignore_system_proxy
+    retry = Retry(
+        total=HTTP_RETRIES,
+        connect=HTTP_RETRIES,
+        read=HTTP_RETRIES,
+        status=HTTP_RETRIES,
+        backoff_factor=1.0,
+        status_forcelist=(500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+        raise_on_status=False,
+        respect_retry_after_header=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
     return session
