@@ -32,13 +32,11 @@ y uv se encarga de todo lo demás.
 
 ## 🚀 Instalación en 3 comandos
 
-> Sustituye `TU_USUARIO` por el usuario de GitHub de quien te pasó este proyecto.
-
 ### Mac o Linux (abre la app «Terminal»)
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone https://github.com/TU_USUARIO/spotify-playlist-classifier.git
+git clone https://github.com/r-v1adi/spotify-playlist-classifier.git
 cd spotify-playlist-classifier && uv run spotify-sorter
 ```
 
@@ -46,7 +44,7 @@ cd spotify-playlist-classifier && uv run spotify-sorter
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-git clone https://github.com/TU_USUARIO/spotify-playlist-classifier.git
+git clone https://github.com/r-v1adi/spotify-playlist-classifier.git
 cd spotify-playlist-classifier; uv run spotify-sorter
 ```
 
