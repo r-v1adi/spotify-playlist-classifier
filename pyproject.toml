@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spotify-sorter"
+version = "0.1.0"
+description = "Classify your Spotify Liked Songs into playlists, locally or with AI, from natural-language descriptions."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "streamlit>=1.68",
+    "pandas>=2.2",
+    "spotipy>=2.25",
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    "google-genai>=1.0",
+    "openai>=1.50",
+    # Local classifiers (no API key needed).
+    "numpy>=1.26",
+    "sentence-transformers>=3.0",
+    "torch>=2.2",
+]
+
+[project.scripts]
+spotify-sorter = "spotify_sorter.cli:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+# uv installs the CPU-only build of PyTorch on Linux and Windows (~200 MB instead of
+# several GB of CUDA libraries). macOS wheels from PyPI are already CPU/MPS only.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

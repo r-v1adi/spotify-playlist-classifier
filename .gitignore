@@ -1,0 +1,54 @@
+# ═════════════════════════════════════════════════════════════
+# Repositorio PÚBLICO — nunca subir credenciales, tokens ni datos
+# ═════════════════════════════════════════════════════════════
+
+# ── Secretos / credenciales ──────────────────────────────────
+.env
+.env.*
+!.env.example
+*.env
+.streamlit/secrets.toml
+*.pem
+*.key
+*.p12
+credentials*.json
+client_secret*.json
+token*.json
+
+# ── Tokens OAuth de Spotipy (.cache, .cache-<usuario>) ───────
+.cache
+.cache*
+**/.cache*
+
+# ── Datos de usuario (biblioteca, clasificaciones, caché IA) ─
+data/
+JSON/
+*.library.json
+
+# ── Python ───────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# ── Entornos virtuales ───────────────────────────────────────
+.venv/
+venv/
+env/
+
+# ── Herramientas ─────────────────────────────────────────────
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# ── Editor / SO ──────────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+
+# ── Claude Code (configuración local) ────────────────────────
+.claude/settings.local.json

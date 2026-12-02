@@ -1,0 +1,206 @@
+"""UI smoke tests with Streamlit's AppTest (no network: Spotify and AI are faked)."""
+
+import pytest
+from fake_encoder import FakeEncoder
+from fake_spotify import FakeSpotify, make_track
+from streamlit.testing.v1 import AppTest
+
+from spotify_sorter import config
+from spotify_sorter.ai.classifier import ClassificationCache, save_targets
+from spotify_sorter.auth.spotify_auth import SpotifyUser
+from spotify_sorter.classifiers.base import ClassificationResult, TargetPlaylist, load_result
+from spotify_sorter.classifiers.base import save_result as store_result
+from spotify_sorter.classifiers.presets import PRESETS
+from spotify_sorter.spotify.models import Library, Track
+from spotify_sorter.ui import state
+from spotify_sorter.ui.components.review_table import (
+    INCLUDE,
+    PLAYLISTS,
+    build_review_frame,
+    plans_from_frame,
+)
+
+CHILL = TargetPlaylist(name="Chill", description="Calm songs")
+GYM = TargetPlaylist(name="Gym", description="Energy")
+
+
+def tracks(n=4):
+    return [
+        Track.from_spotify(make_track(f"t{i}x", f"Song {i}", f"Art{i}"), "liked") for i in range(n)
+    ]
+
+
+def test_review_frame_and_plans():
+    lib = tracks(3)
+    result = ClassificationResult(
+        assignments={lib[0].id: ["Chill", "Gym"], lib[1].id: [], lib[2].id: ["Gym"]}
+    )
+    df = build_review_frame(lib, result)
+    assert list(df[INCLUDE]) == [True, True, False]  # assigned first, then unassigned
+    plans = {p.name: p.track_uris for p in plans_from_frame(df, [CHILL, GYM])}
+    assert plans == {"Chill": [lib[0].uri], "Gym": [lib[0].uri, lib[2].uri]}
+
+    df.loc[lib[0].uri, INCLUDE] = False  # user unticks a song
+    df.at[lib[1].uri, PLAYLISTS] = ["Chill"]  # and reassigns another
+    df.loc[lib[1].uri, INCLUDE] = True
+    plans = {p.name: p.track_uris for p in plans_from_frame(df, [CHILL, GYM])}
+    assert plans == {"Chill": [lib[1].uri], "Gym": [lib[2].uri]}
+
+
+def _run(page: str, session: dict | None = None) -> AppTest:
+    def script(page_name):
+        import streamlit as st
+
+        from spotify_sorter.ui.components import (
+            library_sync,
+            playlist_builder,
+            review_table,
+            setup_wizard,
+        )
+
+        st.session_state.setdefault("pages", {})
+        {
+            "setup": setup_wizard,
+            "library": library_sync,
+            "classify": playlist_builder,
+            "review": review_table,
+        }[page_name].render()
+
+    at = AppTest.from_function(script, kwargs={"page_name": page}, default_timeout=10)
+    for key, value in (session or {}).items():
+        at.session_state[key] = value
+    return at.run()
+
+
+@pytest.fixture
+def configured(app_home, monkeypatch):
+    """A fully configured home: credentials, AI key, library, targets, cache and result."""
+    config.write_env(
+        {
+            "SPOTIPY_CLIENT_ID": "id",
+            "SPOTIPY_CLIENT_SECRET": "secret",
+            "AI_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "key",
+        }
+    )
+    lib = tracks()
+    Library(user_id="me", tracks=lib).save(config.LIBRARY_PATH)
+    save_targets([CHILL, GYM])
+    cache = ClassificationCache()
+    for i, t in enumerate(lib):
+        cache.set(t.id, CHILL, i % 2 == 0)
+        cache.set(t.id, GYM, i == 1)
+    cache.save()
+    store_result(
+        ClassificationResult(
+            assignments={t.id: [p.name for p in (CHILL, GYM) if cache.get(t.id, p)] for t in lib},
+            method="llm",
+        ),
+        [CHILL, GYM],
+    )
+    sp = FakeSpotify([])
+    monkeypatch.setattr(state, "get_spotify", lambda: (sp, SpotifyUser(id="me", display_name="Yo")))
+    yield sp
+    for key in ("SPOTIPY_CLIENT_ID", "SPOTIPY_CLIENT_SECRET", "AI_PROVIDER", "GEMINI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_setup_page_guides_a_new_user(app_home, monkeypatch):
+    monkeypatch.setattr(state, "get_spotify", lambda: None)
+    at = _run("setup")
+    assert not at.exception
+    assert "Paso 1" in at.title[0].value
+    assert any(c.value == "http://127.0.0.1:8888/callback" for c in at.code)
+    assert [m.value for m in at.metric] == ["⬜ Pendiente", "⬜ No", "➖ Opcional"]
+
+
+def test_setup_is_complete_without_ai_key(app_home, monkeypatch):
+    config.write_env({"SPOTIPY_CLIENT_ID": "id", "SPOTIPY_CLIENT_SECRET": "secret"})
+    sp = FakeSpotify([])
+    monkeypatch.setattr(state, "get_spotify", lambda: (sp, SpotifyUser(id="me", display_name="Yo")))
+    at = _run("setup")
+    assert any("Todo listo" in s.value for s in at.success)
+
+
+def test_setup_rejects_empty_credentials(app_home, monkeypatch):
+    monkeypatch.setattr(state, "get_spotify", lambda: None)
+    at = _run("setup")
+    at.text_input[0].set_value("")
+    at.get("form_submit_button")[0].click().run()
+    assert any("Client ID" in e.value for e in at.error)
+
+
+def test_pages_render_when_configured(configured):
+    for page in ("library", "classify", "review"):
+        at = _run(page)
+        assert not at.exception, (page, at.exception)
+
+
+def test_classify_page_cloud_mode_reports_everything_cached(configured):
+    at = _run("classify", {"classifier_mode": "llm"})
+    assert not at.exception
+    assert any("0** por clasificar" in m.value for m in at.markdown)
+
+
+@pytest.fixture
+def local_only(app_home, monkeypatch):
+    """Spotify connected and a library downloaded, but no AI key and no saved playlists."""
+    config.write_env({"SPOTIPY_CLIENT_ID": "id", "SPOTIPY_CLIENT_SECRET": "secret"})
+    lib = tracks()
+    lib[0].genres = ["reggaeton"]
+    lib[1].genres = ["lo-fi beats"]
+    Library(user_id="me", tracks=lib).save(config.LIBRARY_PATH)
+    sp = FakeSpotify([])
+    monkeypatch.setattr(state, "get_spotify", lambda: (sp, SpotifyUser(id="me", display_name="Yo")))
+    encoder = FakeEncoder()
+    monkeypatch.setattr(state, "get_encoder", lambda: encoder)
+    return lib, encoder
+
+
+def test_local_mode_is_default_and_starts_with_presets(local_only):
+    at = _run("classify")
+    assert not at.exception
+    assert at.radio[0].value == "embeddings"
+    assert list(at.dataframe[0].value["Nombre"]) == [p.name for p in PRESETS]
+    suggest = next(b for b in at.button if "Sugerir" in b.label)
+    assert suggest.disabled  # needs a cloud AI key
+
+
+@pytest.mark.parametrize("mode", ["rules", "embeddings"])
+def test_local_classification_then_review(local_only, mode):
+    lib, encoder = local_only
+    at = _run("classify", {"classifier_mode": mode})
+    next(b for b in at.button if "Clasificar" in b.label).click().run()
+    assert not at.exception
+    assert any("Clasificación terminada" in s.value for s in at.success)
+    result = load_result(list(PRESETS))
+    assert result is not None and result.method == mode
+    assert "Fiesta / Urbano" in result.assignments[lib[0].id]
+    if mode == "embeddings":
+        assert encoder.loaded
+
+    review = _run("review")
+    assert not review.exception
+    assert any("Simular" in b.label for b in review.button)
+
+
+def test_review_dry_run_writes_nothing(configured):
+    at = _run("review")
+    assert not at.exception
+    simulate = next(b for b in at.button if "Simular" in b.label)
+    simulate.click().run()
+    assert not at.exception
+    assert configured.writes == []
+    assert any("Simulación" in i.value for i in at.info)
+    apply = next(b for b in at.button if "Aplicar" in b.label)
+    assert apply.disabled  # needs the confirmation checkbox
+
+
+def test_review_apply_after_confirmation(configured):
+    at = _run("review")
+    next(c for c in at.checkbox if "Entiendo" in c.label).check().run()
+    next(b for b in at.button if "Aplicar" in b.label).click().run()
+    assert not at.exception
+    created = [w[1] for w in configured.writes if w[0] == "create"]
+    assert created == ["Chill", "Gym"]
+    assert any("Hecho" in s.value for s in at.success)
