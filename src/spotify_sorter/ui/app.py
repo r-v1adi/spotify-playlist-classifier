@@ -16,6 +16,7 @@ from spotify_sorter.ui.components import (
     playlist_compare,
     review_table,
     setup_wizard,
+    shutdown,
 )
 
 
@@ -40,6 +41,8 @@ def _sidebar_status() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="Spotify AI Sorter", page_icon="🎧", layout="wide")
+    if shutdown.goodbye_if_closing():
+        return
 
     # Until the Spotify app is configured the app opens on step 1, then on step 2.
     # The AI key is optional: the local classifiers work without it.
@@ -87,6 +90,7 @@ def main() -> None:
         expanded=True,
     )
     _sidebar_status()
+    shutdown.exit_button()
     navigation.run()
 
 

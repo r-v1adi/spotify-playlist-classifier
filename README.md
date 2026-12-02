@@ -30,44 +30,43 @@ y uv se encarga de todo lo demás.
 
 ---
 
-## 🚀 Instalación en 3 comandos
+## 🚀 Instalación y uso: doble clic
 
-### Mac o Linux (abre la app «Terminal»)
+1. **Descarga el programa**, de una de estas dos formas:
+   - **Con Git (recomendado, recibe las mejoras automáticamente):**
+     ```bash
+     git clone https://github.com/r-v1adi/spotify-playlist-classifier.git
+     ```
+   - **Sin Git:** en GitHub pulsa **Code → Download ZIP** y descomprímelo. Funciona igual,
+     pero para recibir mejoras tendrás que descargar el ZIP de nuevo.
+2. **Haz doble clic** en el archivo de tu sistema, dentro de la carpeta:
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone https://github.com/r-v1adi/spotify-playlist-classifier.git
-cd spotify-playlist-classifier && uv run spotify-sorter
-```
+   | Sistema | Archivo | Si no se abre con doble clic |
+   |---|---|---|
+   | 🍎 Mac | `iniciar.command` | La primera vez: clic derecho → **Abrir** → **Abrir** (macOS avisa porque no viene de la App Store). |
+   | 🪟 Windows | `iniciar.bat` | Si aparece «Windows protegió su PC»: **Más información** → **Ejecutar de todas formas**. |
+   | 🐧 Linux | `iniciar.sh` | Clic derecho → **Ejecutar como programa**, o en una terminal: `./iniciar.sh`. |
 
-### Windows (abre «PowerShell»)
+3. Se abre una ventana negra (no la cierres mientras usas la app) y después tu navegador con
+   la aplicación. Si el navegador no se abre solo, entra en **http://127.0.0.1:8501**.
 
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-git clone https://github.com/r-v1adi/spotify-playlist-classifier.git
-cd spotify-playlist-classifier; uv run spotify-sorter
-```
+**Para cerrar la app**, pulsa **⏻ Salir y cerrar la app** en la barra lateral. Tus datos y tu
+configuración quedan guardados.
 
-> 💡 Si el tercer comando dice que no encuentra `uv`, **cierra la terminal, ábrela de nuevo**
-> y vuelve a lanzar solo el tercer comando.
+### Qué hace el archivo de inicio
 
-La primera vez tarda unos minutos porque descarga lo necesario (unos cientos de MB). Después
-se abrirá tu navegador con la aplicación. Si no se abre solo, entra en **http://127.0.0.1:8501**.
+- **La primera vez** instala [uv](https://docs.astral.sh/uv/) (que gestiona Python por ti) y
+  descarga lo necesario. Tarda unos minutos y ocupa unos 2 GB.
+- **Las siguientes veces** no descarga nada: arranca en unos segundos.
+- **Busca mejoras** (si lo descargaste con Git) y las aplica solo si es seguro. Tu
+  configuración (`.env`) y tus datos (`data/`) **nunca se tocan**. Si una mejora necesita
+  dependencias nuevas, solo descarga esas.
+- Si ya tenías la app abierta, no abre otra: te lleva a la que ya está en marcha.
 
-### Las siguientes veces
+### Desde la terminal (opcional)
 
-```bash
-cd spotify-playlist-classifier
-uv run spotify-sorter
-```
-
-Para actualizar a la última versión, lanza `git pull` dentro de la carpeta.
-
-### Sin Git
-
-En la página del proyecto en GitHub pulsa **Code → Download ZIP** y descomprímelo. Abre una
-terminal *dentro de esa carpeta* y lanza el comando de uv de tu sistema (el primero de la
-lista) y después `uv run spotify-sorter`.
+Si prefieres no usar el doble clic, dentro de la carpeta: `uv run spotify-sorter`
+(para cerrarla, el botón de la app o `Ctrl+C`).
 
 ---
 
@@ -172,7 +171,8 @@ se le añaden las canciones que falten.
 | El modo rápido deja muchas canciones sin playlist | Spotify no tiene géneros para todos los artistas. Usa el modo **Local inteligente**, que también entiende títulos y descripciones. |
 | «Se ha agotado tu cuota» de la IA | Espera un rato (Gemini gratuito tiene límites por minuto y por día) y pulsa **Clasificar** otra vez: continúa donde se quedó. |
 | Al borrar de «Me gusta»: «Spotify no ha dado permiso» | Borrar de «Me gusta» necesita un permiso nuevo. En el Paso 1 pulsa **Cerrar sesión de Spotify** y vuelve a conectar. |
-| `uv: command not found` | Cierra y vuelve a abrir la terminal tras instalar uv. |
+| La ventana de inicio dice que no encuentra `uv` | La primera instalación a veces necesita reiniciar la sesión: cierra la ventana y vuelve a hacer doble clic en el archivo de inicio. |
+| «La app ya está abierta» | Ya la tenías en marcha: se abre en tu navegador. Para cerrarla usa **⏻ Salir y cerrar la app**. |
 
 Para empezar de cero, borra el archivo `.env` y la carpeta `data/` dentro de la carpeta del
 programa. Si borras `data/`, el modelo local se volverá a descargar.
@@ -186,6 +186,10 @@ uv sync --extra dev          # o: pip install -e ".[dev]"
 uv run pytest                # tests sin red: Spotify y la IA están simulados
 uv run ruff check src tests
 ```
+
+> Los archivos de inicio usan `uv run --frozen`: instalan exactamente lo que fija `uv.lock`.
+> Si cambias dependencias en `pyproject.toml`, ejecuta `uv lock` y sube también `uv.lock`;
+> si no, tus usuarios no recibirán las dependencias nuevas.
 
 - `src/spotify_sorter/auth/`: OAuth con Spotify (token guardado en `data/.cache`).
 - `src/spotify_sorter/spotify/`: descarga de la biblioteca, modelos Pydantic y subida
