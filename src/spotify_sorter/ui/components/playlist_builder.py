@@ -8,7 +8,14 @@ import pandas as pd
 import streamlit as st
 
 from spotify_sorter.ai.base import AIError
-from spotify_sorter.ai.classifier import BATCH_SIZE, save_targets, suggest_playlists
+from spotify_sorter.ai.classifier import (
+    BATCH_DELAY_SECONDS,
+    BATCH_SIZE,
+    merge_results,
+    save_targets,
+    suggest_playlists,
+    unassigned_ids,
+)
 from spotify_sorter.ai.providers import create_provider
 from spotify_sorter.classifiers.base import (
     BaseClassifier,
@@ -27,11 +34,22 @@ from spotify_sorter.classifiers.local_embeddings import (
 )
 from spotify_sorter.classifiers.presets import preset_playlists
 from spotify_sorter.classifiers.rule_based import RuleBasedClassifier, understands
+from spotify_sorter.config import (
+    AI_PROVIDERS,
+    AISettings,
+    model_options,
+    saved_ai_keys,
+    set_active_ai,
+)
 from spotify_sorter.ui import state
 
 EDITOR_VERSION = "targets_editor_version"
 FLASH = "classify_flash"
 MODE = "classifier_mode"
+AI_PROVIDER_CHOICE = "ai_provider_choice"
+AI_MODEL_CHOICE = "ai_model_choice"
+AI_BATCH_SIZE = "ai_batch_size"
+AI_BATCH_DELAY = "ai_batch_delay"
 NAME, DESCRIPTION = "Nombre", "Descripción (qué canciones entran)"
 
 MODES: dict[str, tuple[str, str]] = {
@@ -45,7 +63,7 @@ MODES: dict[str, tuple[str, str]] = {
     ),
     "llm": (
         "☁️ IA en la nube",
-        "Gemini u OpenAI con tu clave. La más precisa; necesita internet.",
+        "Gemini, OpenAI, Groq u OpenRouter con tu clave. La más precisa; necesita internet.",
     ),
 }
 METHOD_LABELS = {key: label for key, (label, _) in MODES.items()}
@@ -64,6 +82,8 @@ def render() -> None:
     ai_settings = state.get_ai_settings()
 
     mode = _mode_selector(ai_settings is not None)
+    if mode == "llm" and ai_settings is not None:
+        _cloud_ai_picker(ai_settings)
 
     st.subheader("¿Qué playlists quieres?")
     st.write(
@@ -94,16 +114,30 @@ def render() -> None:
         getattr(st, message[0])(message[1])
 
     previous = state.get_result(targets)
-    col1, col2 = st.columns(2)
-    if col1.button("🤖 Clasificar canciones", type="primary", disabled=classifier is None):
-        _classify(classifier, library.tracks, targets)
-    if previous and col2.button("Revisar resultado →"):
-        state.go_to("review")
+    unassigned = unassigned_ids(library.tracks, previous) if previous else []
+    with st.container(horizontal=True):
+        if st.button("🤖 Clasificar canciones", type="primary", disabled=classifier is None):
+            _classify(classifier, library.tracks, targets)
+        if mode == "llm" and st.button(
+            f"🔁 Clasificar solo las {len(unassigned)} sin asignar"
+            if unassigned
+            else "🔁 Clasificar solo las sin asignar",
+            disabled=classifier is None or not unassigned,
+            help="Pregunta otra vez a la IA solo por las canciones que no entraron en "
+            "ninguna playlist (o que son nuevas). Útil tras cambiar de modelo.",
+        ):
+            _classify(classifier, library.tracks, targets, previous, unassigned)
+        if previous and st.button("Revisar resultado →"):
+            state.go_to("review")
     if previous:
         st.caption(
-            f"Última clasificación: {METHOD_LABELS.get(previous.method, previous.method)}, "
+            f"Última clasificación: {_method_label(previous.method)}, "
             f"{previous.classified_at.astimezone():%d/%m/%Y %H:%M}."
         )
+
+
+def _method_label(method: str) -> str:
+    return " + ".join(METHOD_LABELS.get(m, m) for m in method.split("+"))
 
 
 # ── Mode ─────────────────────────────────────────────────────
@@ -137,17 +171,93 @@ def _mode_selector(has_ai_key: bool) -> str:
     return mode
 
 
+def _cloud_ai_picker(current: AISettings) -> None:
+    """Provider and model dropdowns (providers with a stored key). Saves changes to .env."""
+    keys = saved_ai_keys()
+    # .env is the source of truth: the callbacks write it before the rerun.
+    st.session_state[AI_PROVIDER_CHOICE] = current.provider
+    st.session_state[AI_MODEL_CHOICE] = current.model
+    models = model_options(current.provider)
+    if current.model not in models:
+        models.insert(0, current.model)
+
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        st.selectbox(
+            "Proveedor",
+            list(keys),
+            key=AI_PROVIDER_CHOICE,
+            format_func=lambda p: AI_PROVIDERS[p].label,
+            on_change=_on_provider_change,
+            help="Solo aparecen los proveedores con clave guardada. Añade más en el Paso 1.",
+        )
+        st.selectbox(
+            "Modelo",
+            models,
+            key=AI_MODEL_CHOICE,
+            accept_new_options=True,
+            on_change=_on_model_change,
+            help="Elige uno de la lista o escribe el nombre exacto de otro modelo: se guardará "
+            "en la lista para la próxima vez.",
+        )
+
+
+def _on_provider_change() -> None:
+    provider = st.session_state[AI_PROVIDER_CHOICE]
+    set_active_ai(provider, AI_PROVIDERS[provider].models[0])
+
+
+def _on_model_change() -> None:
+    model = (st.session_state[AI_MODEL_CHOICE] or "").strip()
+    if model:
+        set_active_ai(st.session_state[AI_PROVIDER_CHOICE], model)
+
+
+def _send_settings() -> tuple[int, float]:
+    """Batch size and pause between batches (advanced, kept for the session)."""
+    st.session_state.setdefault(AI_BATCH_SIZE, BATCH_SIZE)
+    st.session_state.setdefault(AI_BATCH_DELAY, BATCH_DELAY_SECONDS)
+    with st.expander("Ajustes de envío a la IA"):
+        st.number_input(
+            "Canciones por petición",
+            min_value=10,
+            max_value=500,
+            step=10,
+            key=AI_BATCH_SIZE,
+            help="Más canciones por petición = menos peticiones, pero respuestas más largas.",
+        )
+        st.number_input(
+            "Pausa entre peticiones (segundos)",
+            min_value=0.0,
+            max_value=120.0,
+            step=0.5,
+            format="%.1f",
+            key=AI_BATCH_DELAY,
+            help="6,5 s respeta el límite gratuito de Gemini (unas 10 peticiones por minuto). "
+            "Con un plan de pago puedes bajarla a 0.",
+        )
+    return int(st.session_state[AI_BATCH_SIZE]), float(st.session_state[AI_BATCH_DELAY])
+
+
 def _classifier_info(mode, tracks, targets, total, ai_settings) -> BaseClassifier | None:
     """Show what the chosen mode will do; return its classifier (None if not usable)."""
     if mode == "llm":
         if ai_settings is None:
             return None
-        classifier = LLMCloudClassifier.from_settings(ai_settings, state.get_cache())
+        batch_size, delay = _send_settings()
+        classifier = LLMCloudClassifier.from_settings(
+            ai_settings, state.get_cache(), batch_size=batch_size, delay_seconds=delay
+        )
         pending = classifier.pending(tracks, targets)
+        estimate = ""
+        if pending:
+            requests = math.ceil(pending / batch_size)
+            minutes = math.ceil((requests - 1) * delay / 60)
+            wait = f", unos {minutes} min con las pausas" if minutes else ""
+            noun = "petición" if requests == 1 else "peticiones"
+            estimate = f" (≈ {requests} {noun} a la IA{wait})"
         st.markdown(
             f"**{total}** canciones · **{total - pending}** ya clasificadas (guardadas) · "
-            f"**{pending}** por clasificar"
-            + (f" (≈ {math.ceil(pending / BATCH_SIZE)} peticiones a la IA)" if pending else "")
+            f"**{pending}** por clasificar{estimate}"
         )
         return classifier
 
@@ -251,7 +361,14 @@ def _suggest(library, ai_settings, targets: list[TargetPlaylist]) -> None:
 # ── Classification ───────────────────────────────────────────
 
 
-def _classify(classifier: BaseClassifier, tracks, targets: list[TargetPlaylist]) -> None:
+def _classify(
+    classifier: BaseClassifier,
+    tracks,
+    targets: list[TargetPlaylist],
+    previous: ClassificationResult | None = None,
+    only_ids: list[str] | None = None,
+) -> None:
+    """Classify everything, or with ``only_ids`` just those songs merged into ``previous``."""
     if isinstance(classifier, EmbeddingClassifier):
         with st.spinner("Preparando el modelo local… (la primera vez tarda unos minutos)"):
             try:
@@ -265,14 +382,25 @@ def _classify(classifier: BaseClassifier, tracks, targets: list[TargetPlaylist])
     def on_progress(done: int, total: int) -> None:
         bar.progress(done / total if total else 1.0, text=f"Clasificando… {done}/{total}")
 
+    subset = only_ids is not None and previous is not None
     try:
-        result = classifier.classify(tracks, targets, on_progress=on_progress)
+        if subset and isinstance(classifier, LLMCloudClassifier):
+            result = merge_results(
+                previous, classifier.classify(tracks, targets, on_progress, only_ids=only_ids)
+            )
+        else:
+            result = classifier.classify(tracks, targets, on_progress=on_progress)
     except (AIError, EmbeddingsUnavailableError) as exc:
         bar.empty()
         if isinstance(classifier, LLMCloudClassifier):
-            partial = classifier.partial_result(tracks, targets)
-            if partial.assignments:
-                save_result(partial, targets)
+            if subset:
+                wanted = set(only_ids)
+                partial = classifier.partial_result([t for t in tracks if t.id in wanted], targets)
+                save_result(merge_results(previous, partial), targets)
+            else:
+                partial = classifier.partial_result(tracks, targets)
+                if partial.assignments:
+                    save_result(partial, targets)
             st.error(f"{exc} Lo ya clasificado se ha guardado; puedes continuar luego.")
         else:
             st.error(str(exc))

@@ -1,4 +1,4 @@
-"""Gemini and OpenAI implementations of AIProvider (Structured Outputs).
+"""Gemini, OpenAI and OpenAI-compatible (Groq, OpenRouter) providers (Structured Outputs).
 
 SDKs are imported lazily so the app works with only the provider in use installed.
 """
@@ -11,13 +11,15 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from spotify_sorter.ai.base import AIError, AIProvider, SchemaT
-from spotify_sorter.config import AISettings
+from spotify_sorter.config import AI_PROVIDERS, AISettings
 
 logger = logging.getLogger(__name__)
 
 _INVALID_KEY = "La API Key de {name} no es válida o no tiene permiso. Revísala en la configuración."
 _RATE_LIMIT = "{name} está limitando las peticiones o se ha agotado tu cuota. Inténtalo en un rato."
-_UNKNOWN_MODEL = "El modelo '{model}' no está disponible en {name}. Cambia AI_MODEL en tu .env."
+_UNKNOWN_MODEL = (
+    "El modelo '{model}' no está disponible en {name}. Elige otro modelo en el selector."
+)
 _CONNECTION = "No se ha podido conectar con {name}. Revisa tu conexión a internet."
 _BAD_OUTPUT = "{name} devolvió una respuesta incompleta o con formato incorrecto."
 _SERVER = "{name} ha tenido un error temporal ({code}). Reintentando…"
@@ -87,43 +89,72 @@ class GeminiProvider(AIProvider):
 
 
 class OpenAIProvider(AIProvider):
-    name = "OpenAI"
+    """OpenAI, or any OpenAI-compatible API when ``base_url`` is given.
 
-    def __init__(self, api_key: str, model: str, client: Any | None = None) -> None:
+    OpenAI itself uses the Responses API. Compatible services (Groq, OpenRouter…)
+    use Chat Completions with a JSON Schema ``response_format``, which they all support.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        client: Any | None = None,
+        base_url: str | None = None,
+        name: str = "OpenAI",
+    ) -> None:
         self.model = model
+        self.name = name
+        self._compatible = base_url is not None
         if client is None:
             import openai
 
-            client = openai.OpenAI(api_key=api_key)
+            client = openai.OpenAI(api_key=api_key, base_url=base_url)
         self._client = client
 
     def generate(self, system: str, prompt: str, schema: type[SchemaT]) -> SchemaT:
         import openai
 
         try:
-            response = self._client.responses.parse(
-                model=self.model, instructions=system, input=prompt, text_format=schema
+            parsed = (
+                self._chat_completion(system, prompt, schema)
+                if self._compatible
+                else self._client.responses.parse(
+                    model=self.model, instructions=system, input=prompt, text_format=schema
+                ).output_parsed
             )
         except openai.APIConnectionError as exc:  # includes timeouts
             raise AIError(_CONNECTION.format(name=self.name), retryable=True) from exc
         except openai.APIStatusError as exc:
-            logger.warning("OpenAI API error %s", exc.status_code)
+            logger.warning("%s API error %s", self.name, exc.status_code)
             raise _error_for_status(self.name, self.model, exc.status_code) from exc
-        except (ValidationError, openai.LengthFinishReasonError) as exc:
+        except (ValidationError, ValueError, openai.LengthFinishReasonError) as exc:
             raise AIError(_BAD_OUTPUT.format(name=self.name), retryable=True) from exc
 
-        parsed = response.output_parsed
         if not isinstance(parsed, schema):
             raise AIError(_BAD_OUTPUT.format(name=self.name), retryable=True)
         return parsed
 
+    def _chat_completion(self, system: str, prompt: str, schema: type[SchemaT]) -> Any:
+        completion = self._client.chat.completions.parse(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            response_format=schema,
+            temperature=0.2,
+        )
+        return completion.choices[0].message.parsed if completion.choices else None
+
 
 def create_provider(settings: AISettings) -> AIProvider:
-    """Build the provider configured in .env (see config.load_ai_settings)."""
+    """Build the provider described by ``settings`` (see config.load_ai_settings)."""
     key = settings.api_key.get_secret_value()
     if settings.provider == "gemini":
         return GeminiProvider(key, settings.model)
-    return OpenAIProvider(key, settings.model)
+    spec = AI_PROVIDERS[settings.provider]
+    return OpenAIProvider(key, settings.model, base_url=spec.base_url, name=spec.label)
 
 
 class _Ping(BaseModel):

@@ -17,7 +17,7 @@ Rules:
 - A song may belong to several playlists, or to none. Do not force a match.
 - Use your knowledge of the artist and song: genre, language, era, mood, energy.
   The "genres" field may be empty; "year" may be null.
-- Return exactly one entry per input song, using its "id" unchanged.
+- Return exactly one entry per input song, with its number "i" unchanged.
 - In "playlists", use only the exact playlist names given. Use [] when none fits.
 - Respond only with JSON matching the schema."""
 

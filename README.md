@@ -92,7 +92,7 @@ La aplicación te guía en 4 pasos (los tienes en el menú de la izquierda):
    | --- | --- | --- |
    | 🧠 **Local inteligente** (por defecto) | Un modelo de IA pequeño que se ejecuta en tu ordenador y entiende tus descripciones, ayudado por los géneros de Spotify. | Nada. La primera vez descarga el modelo (unos 470 MB). |
    | ⚡ **Local rápido** | Reglas con los géneros de Spotify y el año de cada canción. Instantáneo. | Nada. |
-   | ☁️ **IA en la nube** | Gemini u OpenAI, en grupos de 50 canciones. Lo ya clasificado se guarda, así que no se gasta IA dos veces en lo mismo. Con clave, también puedes pulsar **✨ Sugerir 5 playlists**. | Una clave de IA. |
+   | ☁️ **IA en la nube** | Gemini, OpenAI, Groq u OpenRouter (eliges proveedor y modelo en un desplegable), en grupos de 100 canciones con una pausa de 6,5 s entre peticiones para respetar el plan gratuito. El botón **🔁 Clasificar solo las sin asignar** vuelve a preguntar solo por las canciones que no entraron en ninguna playlist. Lo ya clasificado se guarda, así que no se gasta IA dos veces en lo mismo. Con clave, también puedes pulsar **✨ Sugerir 5 playlists**. | Una clave de IA. |
 4. **Revisar y subir.** Verás una tabla con cada canción y sus playlists. Cambia lo que
    quieras o desmarca canciones. Pulsa **🔍 Simular** para ver qué pasaría sin tocar nada y,
    cuando lo tengas claro, **✅ Aplicar cambios en Spotify**.
@@ -215,7 +215,10 @@ Con `uv`, PyTorch se instala en su versión solo-CPU en Linux y Windows (ver
 
 Variables opcionales de `.env`:
 
-- `AI_MODEL`: cambia el modelo. Por defecto son `gemini-2.5-flash` y `gpt-5-mini`.
+- `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`: puedes tener
+  varias a la vez; `AI_PROVIDER` dice cuál se usa.
+- `AI_MODEL`: modelo del proveedor activo. Por defecto `gemini-3.5-flash-lite`, `gpt-5-mini`,
+  `openai/gpt-oss-120b` (Groq) y `openai/gpt-5-mini` (OpenRouter).
 - `SPOTIFY_SORTER_HOME`: cambia dónde se guardan `.env` y `data/`.
 
 ## Licencia

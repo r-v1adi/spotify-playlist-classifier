@@ -9,8 +9,11 @@ from spotify_sorter.ai.classifier import (
     _BatchClassification,
     _PlaylistIdeas,
     classify_tracks,
+    merge_results,
     suggest_playlists,
+    unassigned_ids,
 )
+from spotify_sorter.classifiers.base import ClassificationResult
 from spotify_sorter.spotify.models import Track
 
 CHILL = TargetPlaylist(name="Chill", description="Calm, acoustic songs")
@@ -25,7 +28,10 @@ def make_tracks(n: int) -> list[Track]:
 
 
 class FakeProvider(AIProvider):
-    """Puts even-numbered songs in every requested playlist; records each request."""
+    """Puts even-numbered songs in every requested playlist; records each request.
+
+    Songs arrive numbered by "i"; the track number is read from the title ("Song 7").
+    """
 
     name = "Fake"
     model = "fake"
@@ -43,16 +49,25 @@ class FakeProvider(AIProvider):
         self.calls.append({"playlists": [p["name"] for p in playlists], "songs": songs})
         assignments = [
             {
-                "id": s["id"],
+                "i": s["i"],
                 "playlists": [p["name"].upper() for p in playlists] + ["Unknown"]
-                if int(s["id"][1:]) % 2 == 0
+                if _number(s) % 2 == 0
                 else [],
             }
             for s in songs
-            if s["id"] not in self.drop_ids
+            if f"t{_number(s)}" not in self.drop_ids
         ]
-        assignments.append({"id": "not-in-batch", "playlists": ["Chill"]})
+        assignments.append({"i": len(songs) + 1, "playlists": ["Chill"]})  # not in batch
+        assignments.append({"i": 0, "playlists": ["Chill"]})
         return schema.model_validate({"assignments": assignments})
+
+
+def _number(song: dict) -> int:
+    return int(song["title"].split()[-1])
+
+
+def _ids(call: dict) -> list[str]:
+    return [f"t{_number(s)}" for s in call["songs"]]
 
 
 @pytest.fixture
@@ -60,19 +75,54 @@ def cache(tmp_path):
     return ClassificationCache(tmp_path / "data" / "classification_cache.json")
 
 
-def test_batches_of_50_with_minimal_payload(cache):
+def test_batches_of_100_with_short_indexes_and_pauses(cache):
     provider = FakeProvider()
-    progress = []
+    progress, sleeps = [], []
     result = classify_tracks(
-        provider, make_tracks(120), [CHILL, GYM], cache, on_progress=lambda d, t: progress.append(d)
+        provider,
+        make_tracks(250),
+        [CHILL, GYM],
+        cache,
+        on_progress=lambda d, t: progress.append(d),
+        sleep=sleeps.append,
     )
-    assert [len(c["songs"]) for c in provider.calls] == [50, 50, 20]
-    assert set(provider.calls[0]["songs"][0]) == {"id", "title", "artist", "year", "genres"}
-    assert result.sent_to_ai == 120 and result.from_cache == 0 and not result.failed_ids
+    assert [len(c["songs"]) for c in provider.calls] == [100, 100, 50]
+    first = provider.calls[0]["songs"][0]
+    assert first == {"i": 1, "title": "Song 0", "artist": "A", "year": 2010, "genres": []}
+    assert [s["i"] for s in provider.calls[2]["songs"]] == list(range(1, 51))
+    assert sleeps == [6.5, 6.5]  # between batches, not before the first
+    assert result.sent_to_ai == 250 and result.from_cache == 0 and not result.failed_ids
     assert result.assignments["t0"] == ["Chill", "Gym"]  # case-normalized, unknown dropped
     assert result.assignments["t1"] == []
-    assert "not-in-batch" not in result.assignments
-    assert progress == [0, 50, 100, 120]
+    assert result.assignments["t200"] == ["Chill", "Gym"]  # index mapped back per batch
+    assert len(result.assignments) == 250
+    assert progress == [0, 100, 200, 250]
+
+
+def test_custom_batch_size_and_delay(cache):
+    provider, sleeps = FakeProvider(), []
+    classify_tracks(
+        provider,
+        make_tracks(5),
+        [CHILL],
+        cache,
+        batch_size=2,
+        delay_seconds=0.5,
+        sleep=sleeps.append,
+    )
+    assert [len(c["songs"]) for c in provider.calls] == [2, 2, 1]
+    assert sleeps == [0.5, 0.5]
+    with pytest.raises(ValueError):
+        classify_tracks(provider, make_tracks(1), [CHILL], cache, batch_size=0)
+
+
+def test_only_ids_asks_again_for_just_those_songs(cache):
+    classify_tracks(FakeProvider(), make_tracks(6), [CHILL, GYM], cache)
+    provider = FakeProvider()
+    result = classify_tracks(provider, make_tracks(6), [CHILL, GYM], cache, only_ids={"t1", "t3"})
+    assert [_ids(c) for c in provider.calls] == [["t1", "t3"]]
+    assert set(result.assignments) == {"t1", "t3"}
+    assert cache.get("t0", CHILL) is True  # other songs keep their cached decisions
 
 
 def test_second_run_is_served_from_cache(cache, tmp_path):
@@ -122,7 +172,7 @@ def test_missing_ids_are_failed_and_retried_next_run(cache):
     assert result.failed_ids == ["t1"]
     provider = FakeProvider()
     classify_tracks(provider, make_tracks(3), [CHILL], cache)
-    assert [s["id"] for s in provider.calls[0]["songs"]] == ["t1"]
+    assert _ids(provider.calls[0]) == ["t1"]
 
 
 def test_fatal_error_is_raised_and_earlier_batches_are_kept(cache):
@@ -133,8 +183,24 @@ def test_fatal_error_is_raised_and_earlier_batches_are_kept(cache):
             return super().generate(system, prompt, schema)
 
     with pytest.raises(AIError, match="bad key"):
-        classify_tracks(FailSecond(), make_tracks(60), [CHILL], cache)
-    assert len(ClassificationCache(cache.path).decisions) == 50
+        classify_tracks(FailSecond(), make_tracks(160), [CHILL], cache, sleep=lambda s: None)
+    assert len(ClassificationCache(cache.path).decisions) == 100
+
+
+def test_unassigned_ids_and_merge():
+    tracks = make_tracks(4)
+    previous = ClassificationResult(
+        assignments={"t0": ["Chill"], "t1": [], "t2": ["Gym"]}, failed_ids=["t3"], method="rules"
+    )
+    assert unassigned_ids(tracks, previous) == ["t1", "t3"]
+    assert unassigned_ids(tracks, None) == ["t0", "t1", "t2", "t3"]
+
+    update = ClassificationResult(assignments={"t1": ["Gym"]}, failed_ids=["t3"], method="llm")
+    merged = merge_results(previous, update)
+    assert merged.assignments == {"t0": ["Chill"], "t1": ["Gym"], "t2": ["Gym"]}
+    assert merged.failed_ids == ["t3"]
+    assert merged.method == "rules+llm"
+    assert merge_results(merged, update).method == "rules+llm"
 
 
 def test_corrupt_cache_is_set_aside(tmp_path):

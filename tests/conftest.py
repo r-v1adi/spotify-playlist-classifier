@@ -20,6 +20,12 @@ for _key in (
     "AI_MODEL",
     "GEMINI_API_KEY",
     "OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GEMINI_CUSTOM_MODELS",
+    "OPENAI_CUSTOM_MODELS",
+    "GROQ_CUSTOM_MODELS",
+    "OPENROUTER_CUSTOM_MODELS",
 ):
     os.environ.pop(_key, None)
 

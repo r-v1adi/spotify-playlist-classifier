@@ -1,11 +1,15 @@
 """UI smoke tests with Streamlit's AppTest (no network: Spotify and AI are faked)."""
 
+import json
+import os
+
 import pytest
 from fake_encoder import FakeEncoder
 from fake_spotify import FakeSpotify, make_track
 from streamlit.testing.v1 import AppTest
 
 from spotify_sorter import config
+from spotify_sorter.ai.base import AIProvider
 from spotify_sorter.ai.classifier import ClassificationCache, save_targets
 from spotify_sorter.auth.spotify_auth import SpotifyUser
 from spotify_sorter.classifiers.base import ClassificationResult, TargetPlaylist, load_result
@@ -105,6 +109,16 @@ def configured(app_home, monkeypatch):
     yield sp
     for key in ("SPOTIPY_CLIENT_ID", "SPOTIPY_CLIENT_SECRET", "AI_PROVIDER", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_setup_lists_every_stored_ai_key(configured):
+    config.write_env({"OPENROUTER_API_KEY": "sk-or-123456789"})
+    at = _run("setup")
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "Google Gemini" in text and "en uso" in text and "OpenRouter" in text
+    assert "gemini-3.5-flash-lite" in at.selectbox[1].options
+    os.environ.pop("OPENROUTER_API_KEY", None)
 
 
 def test_setup_page_guides_a_new_user(app_home, monkeypatch):
@@ -254,3 +268,55 @@ def test_compare_forgets_deleted_playlists(two_playlists):
     assert not any("Lista B" in o for o in at.selectbox(key="compare_left").options)
     assert "compare_report" not in at.session_state
     assert any("ya no está" in i.value for i in at.info)
+
+
+def test_cloud_mode_has_provider_and_model_pickers(configured):
+    config.write_env({"GROQ_API_KEY": "gsk"})
+    at = _run("classify", {"classifier_mode": "llm"})
+    assert not at.exception
+    provider = at.selectbox(key="ai_provider_choice")
+    model = at.selectbox(key="ai_model_choice")
+    assert provider.value == "gemini" and set(provider.options) >= {"Google Gemini", "Groq"}
+    assert "gemini-4-hydrogen" in model.options
+
+    model.set_value("gemini-3.8-flash").run()
+    assert config.load_ai_settings().model == "gemini-3.8-flash"
+    config.set_active_ai("gemini", "my-tuned-gemini")  # as if typed (AppTest can't type)
+    at.run()
+    assert at.selectbox(key="ai_model_choice").value == "my-tuned-gemini"
+    at.selectbox(key="ai_model_choice").set_value("gemini-3.8-flash").run()
+    assert "my-tuned-gemini" in at.selectbox(key="ai_model_choice").options  # kept
+    at.selectbox(key="ai_provider_choice").set_value("groq").run()
+    assert not at.exception
+    active = config.load_ai_settings()
+    assert (active.provider, active.model) == ("groq", "openai/gpt-oss-120b")
+    assert at.selectbox(key="ai_model_choice").value == "openai/gpt-oss-120b"
+    for key in ("GROQ_API_KEY", "AI_MODEL", "GEMINI_CUSTOM_MODELS"):
+        os.environ.pop(key, None)
+
+
+def test_classify_only_unassigned_songs(configured, monkeypatch):
+    from spotify_sorter.classifiers import llm_cloud
+
+    sent = []
+
+    class Everything(AIProvider):
+        name, model = "Fake", "fake"
+
+        def generate(self, system, prompt, schema):
+            songs = json.loads(prompt.split("SONGS:\n")[1])
+            sent.append([s["title"] for s in songs])
+            answer = [{"i": s["i"], "playlists": ["Gym"]} for s in songs]
+            return schema.model_validate({"assignments": answer})
+
+    monkeypatch.setattr(llm_cloud, "create_provider", lambda settings: Everything())
+    at = _run("classify", {"classifier_mode": "llm"})
+    button = next(b for b in at.button if "sin asignar" in b.label)
+    assert "1 sin asignar" in button.label and not button.disabled
+    button.click().run()
+    assert not at.exception
+    assert sent == [["Song 3"]]  # only the song with no playlist
+    lib = tracks()
+    result = load_result([CHILL, GYM])
+    assert result.assignments[lib[3].id] == ["Gym"]
+    assert result.assignments[lib[0].id] == ["Chill"]  # untouched

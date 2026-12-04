@@ -22,12 +22,22 @@ from spotify_sorter.auth.spotify_auth import (
     validate_app_credentials,
     verify_connection,
 )
-from spotify_sorter.config import DEFAULT_AI_MODELS, AISettings, save_ai_settings
+from spotify_sorter.config import (
+    AI_PROVIDERS,
+    DEFAULT_AI_MODELS,
+    AISettings,
+    custom_models,
+    delete_ai_key,
+    forget_model,
+    model_options,
+    save_ai_settings,
+    saved_ai_keys,
+)
 from spotify_sorter.ui import state
 
 DASHBOARD_URL = "https://developer.spotify.com/dashboard"
 
-AI_PROVIDERS = {
+AI_GUIDES = {
     "gemini": {
         "label": "Google Gemini (recomendado: tiene uso gratuito)",
         "url": "https://aistudio.google.com/apikey",
@@ -44,6 +54,25 @@ AI_PROVIDERS = {
             "Entra en **platform.openai.com** e inicia sesión.",
             "Pulsa **Create new secret key**, ponle un nombre y créala.",
             "Copia la clave (empieza por `sk-…`) y pégala aquí abajo. Solo se muestra una vez.",
+        ],
+    },
+    "groq": {
+        "label": "Groq (muy rápido, con uso gratuito limitado)",
+        "url": "https://console.groq.com/keys",
+        "steps": [
+            "Entra en **console.groq.com** e inicia sesión.",
+            "Ve a **API Keys** y pulsa **Create API Key**.",
+            "Copia la clave (empieza por `gsk_…`) y pégala aquí abajo. Solo se muestra una vez.",
+        ],
+    },
+    "openrouter": {
+        "label": "OpenRouter (muchos modelos con una sola clave)",
+        "url": "https://openrouter.ai/settings/keys",
+        "steps": [
+            "Entra en **openrouter.ai** e inicia sesión.",
+            "Ve a **Keys** y pulsa **Create API Key**.",
+            "Copia la clave (empieza por `sk-or-…`) y pégala aquí abajo. "
+            "La mayoría de modelos necesitan saldo en tu cuenta.",
         ],
     },
 }
@@ -202,50 +231,85 @@ def _spotify_login_section(credentials: SpotifyCredentials | None, connected) ->
 
 
 def _ai_section(current: AISettings | None) -> None:
-    with st.expander("**3. (Opcional) IA en la nube: Gemini u OpenAI**", expanded=False):
+    with st.expander("**3. (Opcional) IA en la nube: Gemini, OpenAI, Groq u OpenRouter**"):
         st.write(
             "No hace falta: la app clasifica tus canciones en tu ordenador. Si quieres la "
-            "máxima precisión o que la IA te sugiera playlists, añade aquí una clave. "
-            "La IA en la nube solo recibe el título, artista, año y géneros de cada canción."
+            "máxima precisión o que la IA te sugiera playlists, añade aquí una o varias "
+            "claves; luego eliges cuál usar en el Paso 3. La IA en la nube solo recibe el "
+            "título, artista, año y géneros de cada canción."
         )
+        saved = saved_ai_keys()
+        lines = []
+        for name, key in saved.items():
+            masked = _mask(key.get_secret_value())
+            line = f"- **{AI_PROVIDERS[name].label}**: clave guardada ({masked})"
+            if current and current.provider == name:
+                line += f" · en uso con `{current.model}`"
+            lines.append(line)
+        if lines:
+            st.markdown("\n".join(lines))
+
         names = list(AI_PROVIDERS)
-        provider = st.radio(
+        provider = st.selectbox(
             "Proveedor",
             names,
             index=names.index(current.provider) if current else 0,
-            format_func=lambda p: AI_PROVIDERS[p]["label"],
+            format_func=lambda p: AI_GUIDES[p]["label"],
+            key="setup_ai_provider",
         )
-        info = AI_PROVIDERS[provider]
-        st.link_button(f"Conseguir mi clave ↗ ({info['url'].split('//')[1]})", info["url"])
-        st.markdown("\n".join(f"{i}. {step}" for i, step in enumerate(info["steps"], 1)))
+        guide = AI_GUIDES[provider]
+        st.link_button(f"Conseguir mi clave ↗ ({guide['url'].split('//')[1]})", guide["url"])
+        st.markdown("\n".join(f"{i}. {step}" for i, step in enumerate(guide["steps"], 1)))
 
-        same_provider = current is not None and current.provider == provider
-        with st.form("ai_settings"):
+        stored = saved.get(provider)
+        models = model_options(provider)
+        if current and current.provider == provider and current.model not in models:
+            models.insert(0, current.model)
+        with st.form(f"ai_settings_{provider}"):
             key_help = (
-                f"Ya hay una guardada ({_mask(current.api_key.get_secret_value())}). "
+                f"Ya hay una guardada ({_mask(stored.get_secret_value())}). "
                 "Déjala vacía para mantenerla."
-                if same_provider
+                if stored
                 else None
             )
             api_key = st.text_input("API Key", type="password", help=key_help)
-            with st.expander("Opciones avanzadas"):
-                model = st.text_input(
-                    "Modelo",
-                    value=current.model if same_provider else DEFAULT_AI_MODELS[provider],
-                    help="Déjalo como está salvo que sepas qué modelo quieres usar.",
-                )
+            model = st.selectbox(
+                "Modelo",
+                models,
+                index=models.index(current.model)
+                if current and current.provider == provider
+                else 0,
+                accept_new_options=True,
+                help="Elige uno de la lista o escribe el nombre exacto de otro modelo: se "
+                "guardará en la lista para la próxima vez.",
+            )
             submitted = st.form_submit_button("Probar y guardar", type="primary")
+
+        if added := custom_models(provider):
+            st.caption("Modelos que has añadido tú (pulsa uno para quitarlo de la lista):")
+            with st.container(horizontal=True):
+                for name in added:
+                    if st.button(
+                        name, icon=":material/close:", key=f"forget_model_{provider}_{name}"
+                    ):
+                        forget_model(provider, name)
+                        st.rerun()
+
+        if stored and st.button(f"Borrar la clave de {AI_PROVIDERS[provider].label}"):
+            delete_ai_key(provider)
+            st.toast("Clave borrada de tu ordenador.", icon="🗑️")
+            st.rerun()
 
         if not submitted:
             return
-        key = api_key.strip() or (current.api_key.get_secret_value() if same_provider else "")
+        key = api_key.strip() or (stored.get_secret_value() if stored else "")
         if not key:
             st.error("Pega tu API Key.")
             return
         settings = AISettings(
             provider=provider,
             api_key=SecretStr(key),
-            model=model.strip() or DEFAULT_AI_MODELS[provider],
+            model=(model or "").strip() or DEFAULT_AI_MODELS[provider],
         )
         with st.spinner("Probando la clave…"):
             try:
@@ -254,5 +318,8 @@ def _ai_section(current: AISettings | None) -> None:
                 st.error(str(exc))
                 return
         save_ai_settings(settings)
-        st.toast("¡La IA responde correctamente! Configuración guardada.", icon="✅")
+        st.toast(
+            f"¡{AI_PROVIDERS[provider].label} responde correctamente! Guardado y en uso.",
+            icon="✅",
+        )
         st.rerun()
