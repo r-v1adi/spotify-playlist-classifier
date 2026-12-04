@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 
 import pandas as pd
@@ -11,17 +12,19 @@ from spotify_sorter.ai.base import AIError
 from spotify_sorter.ai.classifier import (
     BATCH_DELAY_SECONDS,
     BATCH_SIZE,
-    merge_results,
+    classification_saved,
+    reset_classification,
     save_targets,
     suggest_playlists,
-    unassigned_ids,
 )
 from spotify_sorter.ai.providers import create_provider
 from spotify_sorter.classifiers.base import (
     BaseClassifier,
     ClassificationResult,
     TargetPlaylist,
+    merge_results,
     save_result,
+    unassigned_ids,
 )
 from spotify_sorter.classifiers.llm_cloud import LLMCloudClassifier
 from spotify_sorter.classifiers.local_embeddings import (
@@ -42,6 +45,7 @@ from spotify_sorter.config import (
     set_active_ai,
 )
 from spotify_sorter.ui import state
+from spotify_sorter.ui.components.review_table import LAST_REPORT
 
 EDITOR_VERSION = "targets_editor_version"
 FLASH = "classify_flash"
@@ -108,32 +112,68 @@ def render() -> None:
         st.caption("Añade al menos una playlist con nombre y descripción para clasificar.")
         return
 
+    previous = state.get_result(targets)
+    selected = _selection(targets, previous)
     total = len({t.id for t in library.tracks})
-    classifier = _classifier_info(mode, library.tracks, targets, total, ai_settings)
+    classifier = (
+        _classifier_info(mode, library.tracks, selected, total, ai_settings) if selected else None
+    )
     if message := st.session_state.pop(FLASH, None):
         getattr(st, message[0])(message[1])
 
-    previous = state.get_result(targets)
     unassigned = unassigned_ids(library.tracks, previous) if previous else []
+    count = f"{len(selected)} playlist" + ("s" if len(selected) != 1 else "")
     with st.container(horizontal=True):
-        if st.button("🤖 Clasificar canciones", type="primary", disabled=classifier is None):
-            _classify(classifier, library.tracks, targets)
+        if st.button(f"🤖 Clasificar en {count}", type="primary", disabled=classifier is None):
+            _classify(classifier, library.tracks, selected, previous)
         if mode == "llm" and st.button(
             f"🔁 Clasificar solo las {len(unassigned)} sin asignar"
             if unassigned
             else "🔁 Clasificar solo las sin asignar",
             disabled=classifier is None or not unassigned,
-            help="Pregunta otra vez a la IA solo por las canciones que no entraron en "
-            "ninguna playlist (o que son nuevas). Útil tras cambiar de modelo.",
+            help="Pregunta otra vez a la IA, para las playlists elegidas, solo por las "
+            "canciones que no entraron en ninguna playlist (o que son nuevas). "
+            "Útil tras cambiar de modelo.",
         ):
-            _classify(classifier, library.tracks, targets, previous, unassigned)
+            _classify(classifier, library.tracks, selected, previous, unassigned)
         if previous and st.button("Revisar resultado →"):
             state.go_to("review")
+        if classification_saved() and st.button("🗑️ Empezar de cero"):
+            _reset_dialog()
     if previous:
         st.caption(
             f"Última clasificación: {_method_label(previous.method)}, "
             f"{previous.classified_at.astimezone():%d/%m/%Y %H:%M}."
         )
+
+
+def _selection(
+    targets: list[TargetPlaylist], previous: ClassificationResult | None
+) -> list[TargetPlaylist]:
+    """Which playlists to classify now. New or edited ones are preselected."""
+    covered = set(previous.playlists) if previous else set()
+    done = [t.name for t in targets if t.fingerprint in covered]
+    new = [t.name for t in targets if t.fingerprint not in covered]
+    # A new key whenever the playlists change, so the preselection is recomputed.
+    signature = hashlib.sha256("".join(t.fingerprint for t in targets).encode()).hexdigest()
+    chosen = st.multiselect(
+        "Playlists a clasificar ahora",
+        [t.name for t in targets],
+        default=new if done and new else [t.name for t in targets],
+        key=f"classify_selection_{signature[:12]}",
+        help="Solo se recalculan las playlists elegidas. Lo ya clasificado en las demás "
+        "se conserva tal cual.",
+    )
+    if done and new:
+        st.caption(
+            "✅ Ya clasificadas: "
+            + ", ".join(f"«{n}»" for n in done)
+            + " · 🆕 Sin clasificar: "
+            + ", ".join(f"«{n}»" for n in new)
+        )
+    if not chosen:
+        st.caption("Elige al menos una playlist para clasificar.")
+    return [t for t in targets if t.name in chosen]
 
 
 def _method_label(method: str) -> str:
@@ -338,6 +378,31 @@ def _targets_editor() -> list[TargetPlaylist]:
     return targets
 
 
+@st.dialog("¿Empezar de cero?")
+def _reset_dialog() -> None:
+    st.write(
+        "Se borrará la clasificación de **todas** tus playlists y lo que la IA ya había "
+        "decidido, así que tendrá que volver a analizar tus canciones."
+    )
+    st.caption("No se toca tu biblioteca, ni tus claves, ni nada de lo que ya subiste a Spotify.")
+    also_targets = st.checkbox(
+        "Volver también a las 6 playlists recomendadas (se borran las que has definido)"
+    )
+    with st.container(horizontal=True):
+        if st.button("Sí, borrar", type="primary"):
+            reset_classification()
+            st.session_state.pop(LAST_REPORT, None)  # Paso 4 upload summary
+            st.session_state[FLASH] = (
+                "success",
+                "Clasificación borrada. Ya puedes clasificar de nuevo desde cero.",
+            )
+            if also_targets:
+                _replace_targets(preset_playlists())
+            st.rerun()
+        if st.button("Cancelar"):
+            st.rerun()
+
+
 def _replace_targets(targets: list[TargetPlaylist]) -> None:
     state.set_targets(targets)
     save_targets(targets)
@@ -364,11 +429,14 @@ def _suggest(library, ai_settings, targets: list[TargetPlaylist]) -> None:
 def _classify(
     classifier: BaseClassifier,
     tracks,
-    targets: list[TargetPlaylist],
-    previous: ClassificationResult | None = None,
+    selected: list[TargetPlaylist],
+    previous: ClassificationResult | None,
     only_ids: list[str] | None = None,
 ) -> None:
-    """Classify everything, or with ``only_ids`` just those songs merged into ``previous``."""
+    """Classify into ``selected`` (all songs, or just ``only_ids`` with the cloud AI).
+
+    The run is merged into ``previous``: other playlists keep their songs.
+    """
     if isinstance(classifier, EmbeddingClassifier):
         with st.spinner("Preparando el modelo local… (la primera vez tarda unos minutos)"):
             try:
@@ -382,45 +450,44 @@ def _classify(
     def on_progress(done: int, total: int) -> None:
         bar.progress(done / total if total else 1.0, text=f"Clasificando… {done}/{total}")
 
-    subset = only_ids is not None and previous is not None
+    targets = state.get_targets()
     try:
-        if subset and isinstance(classifier, LLMCloudClassifier):
-            result = merge_results(
-                previous, classifier.classify(tracks, targets, on_progress, only_ids=only_ids)
-            )
+        if only_ids is not None and isinstance(classifier, LLMCloudClassifier):
+            run = classifier.classify(tracks, selected, on_progress, only_ids=only_ids)
         else:
-            result = classifier.classify(tracks, targets, on_progress=on_progress)
+            run = classifier.classify(tracks, selected, on_progress=on_progress)
     except (AIError, EmbeddingsUnavailableError) as exc:
         bar.empty()
         if isinstance(classifier, LLMCloudClassifier):
-            if subset:
-                wanted = set(only_ids)
-                partial = classifier.partial_result([t for t in tracks if t.id in wanted], targets)
-                save_result(merge_results(previous, partial), targets)
-            else:
-                partial = classifier.partial_result(tracks, targets)
-                if partial.assignments:
-                    save_result(partial, targets)
+            wanted = set(only_ids) if only_ids is not None else None
+            sent = [t for t in tracks if wanted is None or t.id in wanted]
+            partial = classifier.partial_result(sent, selected)
+            if partial.assignments:
+                save_result(merge_results(previous, partial, selected), targets)
             st.error(f"{exc} Lo ya clasificado se ha guardado; puedes continuar luego.")
         else:
             st.error(str(exc))
         return
     bar.empty()
+    result = merge_results(previous, run, selected)
     save_result(result, targets)
-    st.session_state[FLASH] = _finished_message(result)
+    st.session_state[FLASH] = _finished_message(run, selected, len(selected) < len(targets))
     st.rerun()
 
 
-def _finished_message(result: ClassificationResult) -> tuple[str, str]:
-    if result.failed_ids:
+def _finished_message(
+    run: ClassificationResult, selected: list[TargetPlaylist], partial: bool = False
+) -> tuple[str, str]:
+    if run.failed_ids:
         return (
             "warning",
-            f"{len(result.failed_ids)} canciones no se pudieron clasificar. Pulsa de nuevo "
+            f"{len(run.failed_ids)} canciones no se pudieron clasificar. Pulsa de nuevo "
             "«Clasificar» para reintentarlo solo con ellas.",
         )
-    placed = sum(bool(names) for names in result.assignments.values())
+    counts = ", ".join(f"«{t.name}» {len(run.tracks_for(t.name))}" for t in selected)
     return (
         "success",
-        f"¡Clasificación terminada! {placed} de {len(result.assignments)} canciones tienen "
-        "al menos una playlist. Ya puedes revisarla.",
+        f"¡Clasificación terminada! Canciones por playlist: {counts}. "
+        + ("El resto de playlists no se ha tocado. " if partial else "")
+        + "Ya puedes revisarla.",
     )

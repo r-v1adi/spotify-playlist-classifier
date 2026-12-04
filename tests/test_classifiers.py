@@ -296,7 +296,9 @@ def test_result_is_stored_for_its_playlists(tmp_path):
     assert loaded.assignments == result.assignments and loaded.method == "rules"
 
     edited = [targets[0].model_copy(update={"description": "Otra cosa"}), targets[1]]
-    assert load_result(edited, path) is None  # made for other playlists
+    kept = load_result(edited, path)  # the edited playlist is no longer covered
+    assert kept.playlists == [targets[1].fingerprint] and kept.assignments == {"a": []}
+    assert load_result([edited[0]], path) is None  # made for other playlists
     path.write_text("{broken", encoding="utf-8")
     assert load_result(targets, path) is None
 
@@ -308,3 +310,26 @@ def test_targets_keep_keywords_and_rules(tmp_path):
     assert load_targets(path) == preset_playlists()
     save_targets([], path)
     assert load_targets(path) == []
+
+
+def test_stored_result_survives_adding_editing_and_removing_playlists(tmp_path):
+    from spotify_sorter.classifiers.base import load_result, save_result
+
+    path = tmp_path / "result.json"
+    chill = TargetPlaylist(name="Chill", description="Calm songs")
+    gym = TargetPlaylist(name="Gym", description="Energy")
+    save_result(
+        ClassificationResult(assignments={"a": ["Chill", "Gym"], "b": []}), [chill, gym], path
+    )
+
+    party = TargetPlaylist(name="Party", description="Dance")
+    loaded = load_result([chill, gym, party], path)  # a playlist was added
+    assert loaded.assignments == {"a": ["Chill", "Gym"], "b": []}
+    assert loaded.playlists == [chill.fingerprint, gym.fingerprint]
+
+    gym2 = TargetPlaylist(name="Gym", description="Running songs")
+    loaded = load_result([chill, gym2], path)  # Gym edited: only Chill is still valid
+    assert loaded.assignments == {"a": ["Chill"], "b": []}
+    assert loaded.playlists == [chill.fingerprint]
+
+    assert load_result([party], path) is None  # nothing in common

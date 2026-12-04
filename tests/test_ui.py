@@ -320,3 +320,51 @@ def test_classify_only_unassigned_songs(configured, monkeypatch):
     result = load_result([CHILL, GYM])
     assert result.assignments[lib[3].id] == ["Gym"]
     assert result.assignments[lib[0].id] == ["Chill"]  # untouched
+
+
+def test_classify_only_the_chosen_playlists_keeps_the_rest(local_only):
+    lib, _ = local_only
+    reggaeton = TargetPlaylist(name="Perreo", description="Reggaetón y música urbana")
+    lofi = TargetPlaylist(name="Estudio", description="Lo-fi tranquilo para estudiar")
+    save_targets([reggaeton])
+    at = _run("classify", {"classifier_mode": "rules"})
+    next(b for b in at.button if "Clasificar en" in b.label).click().run()
+    first = load_result([reggaeton])
+    assert first.assignments[lib[0].id] == ["Perreo"]
+
+    # Pretend the user hand-tuned the stored result, then adds a new playlist.
+    first.assignments[lib[2].id] = ["Perreo"]
+    store_result(first, [reggaeton])
+    save_targets([reggaeton, lofi])
+    at = _run("classify", {"classifier_mode": "rules"})
+    selection = at.multiselect[0]
+    assert selection.value == ["Estudio"]  # only the new one is preselected
+    assert any("Sin clasificar" in c.value for c in at.caption)
+    next(b for b in at.button if "Clasificar en 1 playlist" in b.label).click().run()
+    assert not at.exception
+    assert any("no se ha tocado" in s.value for s in at.success)
+
+    result = load_result([reggaeton, lofi])
+    assert result.assignments[lib[2].id] == ["Perreo"]  # kept, not recomputed
+    assert "Estudio" in result.assignments[lib[1].id]
+    assert result.updated == [lofi.fingerprint]
+
+    review = _run("review")
+    assert not review.exception
+    assert review.multiselect[0].value == ["Estudio"]  # upload only the new one
+
+
+@pytest.mark.parametrize("also_targets", [False, True])
+def test_start_from_scratch(configured, also_targets):
+    at = _run("classify", {"classifier_mode": "llm"})
+    next(b for b in at.button if "Empezar de cero" in b.label).click().run()
+    if also_targets:
+        next(c for c in at.checkbox if "recomendadas" in c.label).check().run()
+    next(b for b in at.button if b.label == "Sí, borrar").click().run()
+    assert not at.exception
+    assert not config.RESULT_PATH.exists() and not config.CLASSIFICATION_CACHE_PATH.exists()
+    assert config.LIBRARY_PATH.exists()  # the library is kept
+    assert any("Clasificación borrada" in s.value for s in at.success)
+    assert not any("Empezar de cero" in b.label for b in at.button)
+    expected = [p.name for p in PRESETS] if also_targets else ["Chill", "Gym"]
+    assert list(at.dataframe[0].value["Nombre"]) == expected

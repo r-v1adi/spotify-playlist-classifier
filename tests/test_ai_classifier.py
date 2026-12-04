@@ -9,11 +9,9 @@ from spotify_sorter.ai.classifier import (
     _BatchClassification,
     _PlaylistIdeas,
     classify_tracks,
-    merge_results,
     suggest_playlists,
-    unassigned_ids,
 )
-from spotify_sorter.classifiers.base import ClassificationResult
+from spotify_sorter.classifiers.base import ClassificationResult, merge_results, unassigned_ids
 from spotify_sorter.spotify.models import Track
 
 CHILL = TargetPlaylist(name="Chill", description="Calm, acoustic songs")
@@ -187,7 +185,7 @@ def test_fatal_error_is_raised_and_earlier_batches_are_kept(cache):
     assert len(ClassificationCache(cache.path).decisions) == 100
 
 
-def test_unassigned_ids_and_merge():
+def test_unassigned_ids_and_merge_of_some_songs():
     tracks = make_tracks(4)
     previous = ClassificationResult(
         assignments={"t0": ["Chill"], "t1": [], "t2": ["Gym"]}, failed_ids=["t3"], method="rules"
@@ -196,11 +194,32 @@ def test_unassigned_ids_and_merge():
     assert unassigned_ids(tracks, None) == ["t0", "t1", "t2", "t3"]
 
     update = ClassificationResult(assignments={"t1": ["Gym"]}, failed_ids=["t3"], method="llm")
-    merged = merge_results(previous, update)
+    merged = merge_results(previous, update, [CHILL, GYM])
     assert merged.assignments == {"t0": ["Chill"], "t1": ["Gym"], "t2": ["Gym"]}
     assert merged.failed_ids == ["t3"]
     assert merged.method == "rules+llm"
-    assert merge_results(merged, update).method == "rules+llm"
+    assert merge_results(merged, update, [CHILL, GYM]).method == "rules+llm"
+
+
+def test_merge_of_some_playlists_keeps_the_others():
+    previous = ClassificationResult(
+        assignments={"t0": ["Chill", "Gym"], "t1": ["Gym"], "t2": []},
+        playlists=[CHILL.fingerprint, GYM.fingerprint],
+    )
+    party = TargetPlaylist(name="Party", description="Dance songs")
+    update = ClassificationResult(
+        assignments={"t0": [], "t1": ["Party"], "t2": ["Party"]}, method="llm"
+    )
+    merged = merge_results(previous, update, [party])
+    assert merged.assignments == {"t0": ["Chill", "Gym"], "t1": ["Gym", "Party"], "t2": ["Party"]}
+    assert merged.playlists == [CHILL.fingerprint, GYM.fingerprint, party.fingerprint]
+    assert merged.updated == [party.fingerprint]
+
+    # Re-classifying Gym replaces only Gym's songs.
+    regym = merge_results(
+        merged, ClassificationResult(assignments={"t0": [], "t2": ["Gym"]}), [GYM]
+    )
+    assert regym.assignments == {"t0": ["Chill"], "t1": ["Gym", "Party"], "t2": ["Party", "Gym"]}
 
 
 def test_corrupt_cache_is_set_aside(tmp_path):
@@ -263,3 +282,16 @@ def test_output_schemas_are_valid_strict_json_schema():
         strict = to_strict_json_schema(schema)
         assert strict["additionalProperties"] is False
         types.GenerateContentConfig(response_mime_type="application/json", response_schema=schema)
+
+
+def test_reset_classification(tmp_path):
+    from spotify_sorter.ai.classifier import classification_saved, reset_classification
+
+    result, cache_path = tmp_path / "result.json", tmp_path / "cache.json"
+    assert not classification_saved(result, cache_path)
+    result.write_text("{}")
+    cache_path.write_text("{}")
+    assert classification_saved(result, cache_path)
+    reset_classification(result, cache_path)
+    assert not result.exists() and not cache_path.exists()
+    reset_classification(result, cache_path)  # nothing to delete: no error

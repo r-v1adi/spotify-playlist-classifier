@@ -117,6 +117,12 @@ def render() -> None:
             "Ve al Paso 3 y pulsa «Clasificar»."
         )
         return
+    if pending := [t.name for t in targets if t.fingerprint not in result.playlists]:
+        st.info(
+            "Aún no has clasificado: "
+            + ", ".join(f"«{n}»" for n in pending)
+            + ". Puedes hacerlo en el Paso 3 sin perder lo de las demás."
+        )
     unclassified = len({t.id for t in library.tracks} - result.assignments.keys())
     if unclassified:
         st.warning(
@@ -153,7 +159,24 @@ def render() -> None:
 
     plans = plans_from_frame(edited, targets)
     _summary(plans, targets)
-    _upload_section(sp, user.id, plans)
+    _upload_section(sp, user.id, _choose_uploads(plans, targets, result))
+
+
+def _choose_uploads(
+    plans: list[PlaylistPlan], targets, result: ClassificationResult
+) -> list[PlaylistPlan]:
+    """Let the user upload only some playlists; the last classified are preselected."""
+    names = [t.name for t in targets]
+    recent = [t.name for t in targets if t.fingerprint in result.updated]
+    chosen = st.multiselect(
+        "Playlists que se subirán a Spotify",
+        names,
+        default=recent or names,
+        key=f"upload_selection_{result.classified_at.timestamp()}",
+        help="Las que no elijas no se tocan en Spotify. Por defecto, las que clasificaste "
+        "la última vez.",
+    )
+    return [p for p in plans if p.name in chosen]
 
 
 def _review_base(tracks, targets, result: ClassificationResult) -> pd.DataFrame:

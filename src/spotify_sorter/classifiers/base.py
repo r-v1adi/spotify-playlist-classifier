@@ -5,6 +5,10 @@ Pure logic: no Streamlit, no print/input.
 A classifier receives the user's tracks and the target playlists and returns a
 ``ClassificationResult`` (track id -> playlist names). The last result is stored in
 ``data/classification_result.json`` so step 4 can review it after a restart.
+
+The stored result remembers which playlists it covers (by fingerprint), so the user
+can classify some playlists now and others later: adding, editing or removing one
+playlist keeps what was decided for the rest (see ``merge_results``).
 """
 
 from __future__ import annotations
@@ -104,6 +108,10 @@ class ClassificationResult(BaseModel):
     sent_to_ai: int = 0
     stats: dict[str, int] = Field(default_factory=dict)
     """Classifier-specific counters, e.g. {"no_genres": 120}."""
+    playlists: list[str] = Field(default_factory=list)
+    """Fingerprints of the target playlists this result has decisions for."""
+    updated: list[str] = Field(default_factory=list)
+    """Fingerprints of the playlists classified in the most recent run."""
 
     def tracks_for(self, playlist_name: str) -> list[str]:
         return [tid for tid, names in self.assignments.items() if playlist_name in names]
@@ -147,11 +155,48 @@ def report(on_progress: ProgressCallback | None, done: int, total: int) -> None:
         on_progress(done, total)
 
 
+# ── Combining runs ───────────────────────────────────────────
+
+
+def unassigned_ids(tracks: Sequence[Track], result: ClassificationResult | None) -> list[str]:
+    """Songs with no playlist in ``result``: assigned to none, failed, or not in it yet."""
+    assignments = result.assignments if result else {}
+    return [t.id for t in unique_tracks(tracks) if not assignments.get(t.id)]
+
+
+def merge_results(
+    previous: ClassificationResult | None,
+    update: ClassificationResult,
+    playlists: Sequence[TargetPlaylist],
+) -> ClassificationResult:
+    """``previous`` with the decisions of ``update`` for ``playlists`` replaced.
+
+    ``update`` is a run over ``playlists`` only (possibly over some songs only).
+    Membership in every other playlist is kept from ``previous``; songs missing
+    from ``update`` (failed or not sent) keep their previous playlists.
+    """
+    previous = previous or ClassificationResult()
+    names = {p.casefold() for p in (t.name for t in playlists)}
+    assignments = dict(previous.assignments)
+    for track_id, new in update.assignments.items():
+        kept = [n for n in previous.assignments.get(track_id, []) if n.casefold() not in names]
+        assignments[track_id] = kept + [n for n in new if n.casefold() in names]
+    fingerprints = [t.fingerprint for t in playlists]
+    failed = dict.fromkeys(previous.failed_ids + update.failed_ids)
+    methods = dict.fromkeys(previous.method.split("+") + [update.method])
+    return ClassificationResult(
+        assignments=assignments,
+        failed_ids=[tid for tid in failed if tid not in update.assignments],
+        method="+".join(m for m in methods if m),
+        from_cache=update.from_cache,
+        sent_to_ai=update.sent_to_ai,
+        stats=update.stats or previous.stats,
+        playlists=list(dict.fromkeys(previous.playlists + fingerprints)),
+        updated=fingerprints,
+    )
+
+
 # ── Last result persistence ──────────────────────────────────
-
-
-def _signature(targets: Sequence[TargetPlaylist]) -> list[str]:
-    return [t.fingerprint for t in targets]
 
 
 def save_result(
@@ -159,11 +204,14 @@ def save_result(
     targets: Sequence[TargetPlaylist],
     path: Path = RESULT_PATH,
 ) -> None:
-    """Store the result together with the playlists it was computed for."""
+    """Store the result. ``targets`` are the playlists it covers if it does not say."""
+    if not result.playlists:
+        fingerprints = [t.fingerprint for t in targets]
+        result = result.model_copy(update={"playlists": fingerprints, "updated": fingerprints})
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": RESULT_VERSION,
-        "targets": _signature(targets),
+        "targets": result.playlists,
         "result": result.model_dump(mode="json"),
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -174,14 +222,35 @@ def save_result(
 def load_result(
     targets: Sequence[TargetPlaylist], path: Path = RESULT_PATH
 ) -> ClassificationResult | None:
-    """The stored result, or None if missing, unreadable or made for other playlists."""
+    """The stored result, limited to the playlists in ``targets`` it has decisions for.
+
+    Playlists added or edited since then are simply not covered (``playlists`` says
+    which are); removed ones are dropped. None if missing, unreadable or if it covers
+    none of ``targets``.
+    """
     if not path.exists():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("version") != RESULT_VERSION or data.get("targets") != _signature(targets):
+        if data.get("version") != RESULT_VERSION:
             return None
-        return ClassificationResult.model_validate(data["result"])
+        result = ClassificationResult.model_validate(data["result"])
+        stored = set(data["targets"])
     except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
         logger.warning("Ignoring unreadable classification result: %s", exc)
         return None
+    covered = [t for t in targets if t.fingerprint in stored]
+    if not covered:
+        return None
+    # Same fingerprint = same name ignoring case: show the current spelling.
+    names = {t.name.casefold(): t.name for t in covered}
+    return result.model_copy(
+        update={
+            "assignments": {
+                tid: [names[n.casefold()] for n in playlist_names if n.casefold() in names]
+                for tid, playlist_names in result.assignments.items()
+            },
+            "playlists": [t.fingerprint for t in covered],
+            "updated": [t.fingerprint for t in covered if t.fingerprint in result.updated],
+        }
+    )

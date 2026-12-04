@@ -39,7 +39,7 @@ from spotify_sorter.classifiers.base import (
     unique_tracks,
     validate_targets,
 )
-from spotify_sorter.config import CLASSIFICATION_CACHE_PATH, TARGETS_PATH
+from spotify_sorter.config import CLASSIFICATION_CACHE_PATH, RESULT_PATH, TARGETS_PATH
 from spotify_sorter.spotify.models import Track
 
 logger = logging.getLogger(__name__)
@@ -131,6 +131,25 @@ class ClassificationCache:
         tmp.replace(self.path)
 
 
+def classification_saved(
+    result_path: Path = RESULT_PATH, cache_path: Path = CLASSIFICATION_CACHE_PATH
+) -> bool:
+    """Whether there is any stored classification result or AI decision."""
+    return result_path.exists() or cache_path.exists()
+
+
+def reset_classification(
+    result_path: Path = RESULT_PATH, cache_path: Path = CLASSIFICATION_CACHE_PATH
+) -> None:
+    """Forget every classification: the last result and the AI decisions cache.
+
+    The library, the target playlists and Spotify itself are not touched.
+    """
+    for path in (result_path, cache_path):
+        path.unlink(missing_ok=True)
+        path.with_suffix(path.suffix + ".tmp").unlink(missing_ok=True)
+
+
 # ── Target playlists persistence ─────────────────────────────
 
 
@@ -176,32 +195,6 @@ def assignments_from_cache(
                 p.name for p, d in zip(targets, decisions, strict=True) if d
             ]
     return result
-
-
-def unassigned_ids(tracks: Sequence[Track], result: ClassificationResult | None) -> list[str]:
-    """Songs with no playlist in ``result``: assigned to none, failed, or not in it yet."""
-    assignments = result.assignments if result else {}
-    return [t.id for t in unique_tracks(tracks) if not assignments.get(t.id)]
-
-
-def merge_results(
-    previous: ClassificationResult, update: ClassificationResult
-) -> ClassificationResult:
-    """``previous`` with the songs decided in ``update`` replaced.
-
-    Songs that failed in ``update`` keep their previous value and stay in ``failed_ids``.
-    """
-    assignments = {**previous.assignments, **update.assignments}
-    failed = dict.fromkeys(previous.failed_ids + update.failed_ids)
-    methods = dict.fromkeys(previous.method.split("+") + [update.method])
-    return ClassificationResult(
-        assignments=assignments,
-        failed_ids=[tid for tid in failed if tid not in update.assignments],
-        method="+".join(m for m in methods if m),
-        from_cache=update.from_cache,
-        sent_to_ai=update.sent_to_ai,
-        stats=previous.stats,
-    )
 
 
 # ── Classification ───────────────────────────────────────────
