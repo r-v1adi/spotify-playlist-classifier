@@ -54,6 +54,7 @@ def _run(page: str, session: dict | None = None) -> AppTest:
         from spotify_sorter.ui.components import (
             library_sync,
             playlist_builder,
+            playlist_compare,
             review_table,
             setup_wizard,
         )
@@ -64,6 +65,7 @@ def _run(page: str, session: dict | None = None) -> AppTest:
             "library": library_sync,
             "classify": playlist_builder,
             "review": review_table,
+            "compare": playlist_compare,
         }[page_name].render()
 
     at = AppTest.from_function(script, kwargs={"page_name": page}, default_timeout=10)
@@ -204,3 +206,51 @@ def test_review_apply_after_confirmation(configured):
     created = [w[1] for w in configured.writes if w[0] == "create"]
     assert created == ["Chill", "Gym"]
     assert any("Hecho" in s.value for s in at.success)
+
+
+@pytest.fixture
+def two_playlists(app_home, monkeypatch):
+    """Spotify with two playlists: B lacks one of A's songs."""
+    a, b, c = (make_track(f"c{i}x", f"Song {i}", f"Art{i}") for i in range(3))
+    sp = FakeSpotify(
+        [a],
+        playlists={
+            "pA": {"name": "Lista A", "items": [a, b, c]},
+            "pB": {"name": "Lista B", "items": [a]},
+        },
+    )
+    monkeypatch.setattr(state, "get_spotify", lambda: (sp, SpotifyUser(id="me", display_name="Yo")))
+    return sp
+
+
+def _compare(at: AppTest) -> AppTest:
+    at.selectbox(key="compare_left").set_value("pA")
+    at.selectbox(key="compare_right").set_value("pB").run()
+    next(b for b in at.button if "Comparar" in b.label).click().run()
+    assert not at.exception
+    return at
+
+
+def test_compare_keeps_the_open_tab_on_confirm_and_simulate(two_playlists):
+    at = _compare(_run("compare"))
+    tab_a = next(t.label for t in at.tabs if t.label.startswith("Solo en A"))
+    at.session_state["compare_tab"] = tab_a
+    at.run()
+    next(c for c in at.checkbox if "Entiendo" in c.label).check().run()
+    assert at.session_state["compare_tab"] == tab_a
+    next(b for b in at.button if "Simular" in b.label).click().run()
+    assert not at.exception
+    assert at.session_state["compare_tab"] == tab_a
+    assert any("Simulación" in i.value for i in at.info)
+    assert two_playlists.writes == []
+
+
+def test_compare_forgets_deleted_playlists(two_playlists):
+    at = _compare(_run("compare"))
+    assert at.session_state["compare_report"] is not None
+    del two_playlists.playlists["pB"]  # deleted in Spotify
+    next(b for b in at.button if "Actualizar" in b.label).click().run()
+    assert not at.exception
+    assert not any("Lista B" in o for o in at.selectbox(key="compare_left").options)
+    assert "compare_report" not in at.session_state
+    assert any("ya no está" in i.value for i in at.info)

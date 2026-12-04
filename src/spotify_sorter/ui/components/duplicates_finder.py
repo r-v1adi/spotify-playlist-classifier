@@ -19,7 +19,9 @@ from spotify_sorter.ui.components.collections import (
     SPOTIFY_ERRORS,
     artists,
     duration,
+    forget_playlists,
     readable_playlists,
+    refresh_playlists_button,
     show_spotify_error,
     track_link,
 )
@@ -58,6 +60,7 @@ def render() -> None:
         placeholder="Ninguna",
     )
     st.caption(READABLE_NOTE)
+    refresh_playlists_button("duplicates_refresh")
     include_possible = st.checkbox(
         "Incluir posibles repetidas (directos, remixes, títulos casi iguales)", value=True
     )
@@ -250,6 +253,7 @@ def _remove(sp: spotipy.Spotify, plans: list[RemovalPlan], dry_run: bool) -> Non
     st.session_state[RESULTS] = results
     if not dry_run:
         st.session_state.pop(REPORTS, None)  # the collections changed: analysis is stale
+        forget_playlists()  # and so did their song counts
     st.rerun()
 
 

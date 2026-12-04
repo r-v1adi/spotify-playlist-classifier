@@ -22,7 +22,9 @@ from spotify_sorter.ui.components.collections import (
     SPOTIFY_ERRORS,
     artists,
     duration,
+    forget_playlists,
     readable_playlists,
+    refresh_playlists_button,
     show_spotify_error,
     source_options,
     track_link,
@@ -31,6 +33,7 @@ from spotify_sorter.ui.components.collections import (
 REPORT = "compare_report"
 REPORT_VERSION = "compare_report_version"
 COPY_RESULT = "compare_copy_result"
+TABS = "compare_tab"
 COPY = "Copiar"
 LINK = st.column_config.LinkColumn(display_text="▶ Spotify")
 
@@ -53,10 +56,14 @@ def render() -> None:
         st.info("Necesitas al menos una playlist tuya o colaborativa con canciones.")
         return
     ids = list(options)
+    _forget_missing(options)
     col1, col2 = st.columns(2)
-    left = col1.selectbox("Colección A", ids, index=0, format_func=options.get)
-    right = col2.selectbox("Colección B", ids, index=1, format_func=options.get)
+    left = col1.selectbox("Colección A", ids, index=0, format_func=options.get, key="compare_left")
+    right = col2.selectbox(
+        "Colección B", ids, index=1, format_func=options.get, key="compare_right"
+    )
     st.caption(READABLE_NOTE)
+    refresh_playlists_button("compare_refresh")
     include_possible = st.checkbox(
         "Incluir posibles coincidencias (directos, remixes, títulos casi iguales)", value=True
     )
@@ -72,10 +79,24 @@ def render() -> None:
             st.session_state[REPORT_VERSION] = st.session_state.get(REPORT_VERSION, 0) + 1
             st.session_state.pop(COPY_RESULT, None)
 
-    if result := st.session_state.get(COPY_RESULT):
-        _show_copy_result(result)
-    if report := st.session_state.get(REPORT):
+    report = st.session_state.get(REPORT)
+    if report is None and (result := st.session_state.get(COPY_RESULT)):
+        _show_copy_result(result)  # after a real copy the comparison is gone
+    if report is not None:
         _show(sp, report)
+
+
+def _forget_missing(options: dict[str, str]) -> None:
+    """Drop a saved comparison whose playlists no longer exist in Spotify."""
+    report: ComparisonReport | None = st.session_state.get(REPORT)
+    if report is None or {report.left_id, report.right_id} <= options.keys():
+        return
+    st.session_state.pop(REPORT, None)
+    st.session_state.pop(COPY_RESULT, None)
+    st.info(
+        "Una de las playlists de la última comparación ya no está en tu Spotify, "
+        "así que la he quitado. Elige otras y pulsa «Comparar»."
+    )
 
 
 def _compare(sp: spotipy.Spotify, left, right, include_possible: bool) -> ComparisonReport | None:
@@ -119,7 +140,9 @@ def _show(sp: spotipy.Spotify, report: ComparisonReport) -> None:
             f"En ambas ({len(report.matches)})",
             f"Solo en A ({len(only_a)})",
             f"Solo en B ({len(only_b)})",
-        ]
+        ],
+        key=TABS,  # remembers the open tab when a button or checkbox reruns the page
+        on_change="rerun",
     )
     with tab_both:
         if both:
@@ -230,6 +253,8 @@ def _copy_section(sp: spotipy.Spotify, report: ComparisonReport) -> None:
     uris = [t.uri for t in report.only_left if t.uri in chosen]  # keep A's order
     target = report.right_name
     st.markdown(f"**{len(uris)}** canciones marcadas para añadir a «{target}».")
+    if result := st.session_state.get(COPY_RESULT):
+        _show_copy_result(result)
     st.caption(
         "Se añaden al final de B, en el orden de A, y nunca se borra nada. Las que ya "
         "están en B, aunque sea en otra versión (🟡), no aparecen en esta lista."
@@ -237,7 +262,9 @@ def _copy_section(sp: spotipy.Spotify, report: ComparisonReport) -> None:
     col1, col2 = st.columns(2)
     if col1.button("🔍 Simular (no cambia nada)", disabled=not uris, width="stretch"):
         _copy(sp, report, uris, dry_run=True)
-    confirmed = col2.checkbox(f"Entiendo que se añadirán canciones a «{target}»")
+    confirmed = col2.checkbox(
+        f"Entiendo que se añadirán canciones a «{target}»", key=f"copy_confirm_{version}"
+    )
     if col2.button(
         f"✅ Añadir a «{target}»",
         type="primary",
@@ -254,6 +281,7 @@ def _copy(sp: spotipy.Spotify, report: ComparisonReport, uris: list[str], dry_ru
     st.session_state[COPY_RESULT] = result
     if not dry_run and result.added:
         st.session_state.pop(REPORT, None)  # B changed: the comparison is out of date
+        forget_playlists()  # and so did its song count
     st.rerun()
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import requests
 import spotipy
 import streamlit as st
@@ -14,6 +16,9 @@ SPOTIFY_ERRORS = (spotipy.SpotifyException, requests.RequestException)
 """Errors a Spotify call can raise: API answers and network problems (timeouts…)."""
 
 PLAYLISTS = "readable_playlists"
+PLAYLISTS_MAX_AGE = 30
+"""Seconds a loaded playlist list is trusted before asking Spotify again, so playlists
+deleted, created or changed in Spotify show up without restarting the app."""
 LIKED_NAME = "Canciones que te gustan"
 READABLE_NOTE = (
     "Solo aparecen tus playlists y las colaborativas: Spotify no deja leer el contenido "
@@ -27,16 +32,39 @@ CONFIDENCE_LABELS = {
 
 
 def readable_playlists(sp: spotipy.Spotify, user_id: str) -> list[PlaylistInfo]:
-    """Non-empty playlists whose songs Spotify lets us read (cached for the session)."""
-    if PLAYLISTS not in st.session_state:
-        with st.spinner("Cargando tus playlists…"):
-            try:
-                found = fetch_user_playlists(sp, user_id)
-            except SPOTIFY_ERRORS as exc:
-                show_spotify_error(exc)
-                return []
-        st.session_state[PLAYLISTS] = [p for p in found if p.is_readable and p.track_count]
-    return st.session_state[PLAYLISTS]
+    """Non-empty playlists whose songs Spotify lets us read.
+
+    Kept for ``PLAYLISTS_MAX_AGE`` seconds so widget clicks don't hit Spotify each
+    time; after that, or after ``forget_playlists()``, the list is fetched again.
+    """
+    cached = st.session_state.get(PLAYLISTS)
+    if cached and cached["user"] == user_id and time.time() - cached["at"] < PLAYLISTS_MAX_AGE:
+        return cached["items"]
+    with st.spinner("Cargando tus playlists…"):
+        try:
+            found = fetch_user_playlists(sp, user_id)
+        except SPOTIFY_ERRORS as exc:
+            show_spotify_error(exc)
+            return cached["items"] if cached else []
+    items = [p for p in found if p.is_readable and p.track_count]
+    st.session_state[PLAYLISTS] = {"user": user_id, "at": time.time(), "items": items}
+    return items
+
+
+def forget_playlists() -> None:
+    """Drop the loaded playlist list: the next ``readable_playlists`` asks Spotify."""
+    st.session_state.pop(PLAYLISTS, None)
+
+
+def refresh_playlists_button(key: str) -> None:
+    """Small button to reload the playlist list right now."""
+    st.button(
+        "Actualizar lista de playlists",
+        icon=":material/refresh:",
+        key=key,
+        on_click=forget_playlists,
+        help="Vuelve a leer tus playlists de Spotify (por si has borrado o creado alguna).",
+    )
 
 
 def source_options(playlists: list[PlaylistInfo]) -> dict[str, str]:
